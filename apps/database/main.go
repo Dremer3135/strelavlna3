@@ -235,34 +235,22 @@ type TeamGameData struct {
 	Sold   []string
 }
 
-type cashLastAction struct {
-	TeamId   string
+type cashPurchasedItem struct {
 	ProbId   string
 	TicketId string
 	Price    int
 	Infinite bool
 }
 
+type cashLastAction struct {
+	TeamId string
+	Items  []cashPurchasedItem
+}
+
 var (
 	cashLastActionMu  sync.Mutex
 	cashLastActionMap = map[int]cashLastAction{}
 )
-
-type cashUloha string
-
-func (u *cashUloha) UnmarshalJSON(b []byte) error {
-	var s string
-	if err := json.Unmarshal(b, &s); err == nil {
-		*u = cashUloha(strings.ToUpper(strings.TrimSpace(s)))
-		return nil
-	}
-	var n int
-	if err := json.Unmarshal(b, &n); err == nil && n > 0 && n <= 127 {
-		*u = cashUloha(strings.ToUpper(string(rune(n))))
-		return nil
-	}
-	return errors.New("invalid uloha")
-}
 
 type cashTeamInfoReq struct {
 	DeviceID  int    `json:"device_id"`
@@ -271,10 +259,12 @@ type cashTeamInfoReq struct {
 }
 
 type cashActionBuyReq struct {
-	DeviceID  int       `json:"device_id"`
-	DeviceKey string    `json:"device_key"`
-	TeamRFID  string    `json:"team_rfid"`
-	Uloha     cashUloha `json:"uloha"`
+	DeviceID  int    `json:"device_id"`
+	DeviceKey string `json:"device_key"`
+	TeamRFID  string `json:"team_rfid"`
+	UlohyA    int    `json:"ulohy_A"`
+	UlohyB    int    `json:"ulohy_B"`
+	UlohyC    int    `json:"ulohy_C"`
 }
 
 type cashActionReturnLastReq struct {
@@ -363,14 +353,27 @@ func registerCashRoutes(r *router.Router[*core.RequestEvent]) {
 			return e.JSON(http.StatusUnauthorized, map[string]bool{"success": false})
 		}
 
-		diff := string(req.Uloha)
-		if req.TeamRFID == "" || diff == "" {
+		if req.TeamRFID == "" || req.UlohyA < 0 || req.UlohyB < 0 || req.UlohyC < 0 {
 			return e.JSON(http.StatusBadRequest, map[string]bool{"success": false})
 		}
 
+		totalCount := req.UlohyA + req.UlohyB + req.UlohyC
+		if totalCount == 0 {
+			return e.JSON(http.StatusBadRequest, map[string]bool{"success": false})
+		}
+
+		diffCounts := []struct {
+			diff  string
+			count int
+		}{
+			{"A", req.UlohyA},
+			{"B", req.UlohyB},
+			{"C", req.UlohyC},
+		}
+
 		var (
-			printerProb PrinterProb
-			lastAction  cashLastAction
+			printerProbs []PrinterProb
+			lastAction   cashLastAction
 		)
 
 		err := e.App.RunInTransaction(func(txApp core.App) error {
@@ -398,37 +401,64 @@ func registerCashRoutes(r *router.Router[*core.RequestEvent]) {
 				return err
 			}
 
-			price, ok := config.Buy[diff]
-			if !ok {
-				return errors.New("invalid diff")
+			totalPrice := 0
+			for _, dc := range diffCounts {
+				if dc.count == 0 {
+					continue
+				}
+				price, ok := config.Buy[dc.diff]
+				if !ok {
+					return errors.New("invalid diff")
+				}
+				totalPrice += price * dc.count
 			}
 
-			if gamedata.Money < price {
+			if gamedata.Money < totalPrice {
 				return errors.New("not enough money")
 			}
 
-			var prob *core.Record
-			for _, idx := range rand.Perm(len(gamedata.Free)) {
-				probid := gamedata.Free[idx]
-				candidate, err := txApp.FindRecordById("probs", probid)
-				if err != nil {
-					return err
-				}
-				if candidate.GetString("diff") == diff {
-					prob = candidate
-					break
-				}
+			type selectedProb struct {
+				prob  *core.Record
+				price int
 			}
 
-			if prob == nil {
-				return errors.New("no probs left")
-			}
+			probCache := make(map[string]*core.Record, len(gamedata.Free))
+			selected := make([]selectedProb, 0, totalCount)
 
-			text, ans := prob.GetString("text"), prob.GetString("answer")
-			if prob.GetBool("auto") {
-				text, ans, err = genProb(txApp, prob.Id)
-				if err != nil {
-					return err
+			for _, dc := range diffCounts {
+				if dc.count == 0 {
+					continue
+				}
+				price := config.Buy[dc.diff]
+				for range dc.count {
+					var prob *core.Record
+					for _, idx := range rand.Perm(len(gamedata.Free)) {
+						probid := gamedata.Free[idx]
+						candidate, ok := probCache[probid]
+						if !ok {
+							candidate, err = txApp.FindRecordById("probs", probid)
+							if err != nil {
+								return err
+							}
+							probCache[probid] = candidate
+						}
+						if candidate.GetString("diff") == dc.diff {
+							prob = candidate
+							break
+						}
+					}
+
+					if prob == nil {
+						return errors.New("no probs left")
+					}
+
+					if !prob.GetBool("infinite") {
+						gamedata.Free = slices.DeleteFunc(gamedata.Free, func(a string) bool { return a == prob.Id })
+					}
+					selected = append(selected, selectedProb{
+						prob:  prob,
+						price: price,
+					})
 				}
 			}
 
@@ -437,23 +467,48 @@ func registerCashRoutes(r *router.Router[*core.RequestEvent]) {
 				return err
 			}
 
-			tick := core.NewRecord(coll)
-			tick.Set("team", team.Id)
-			tick.Set("prob", prob.Id)
-			tick.Set("code", security.RandomString(7))
-			tick.Set("text", text)
-			tick.Set("answer", ans)
+			txPrinterProbs := make([]PrinterProb, 0, len(selected))
+			txItems := make([]cashPurchasedItem, 0, len(selected))
 
-			if err := txApp.Save(tick); err != nil {
-				return err
+			for _, item := range selected {
+				prob := item.prob
+				text, ans := prob.GetString("text"), prob.GetString("answer")
+				if prob.GetBool("auto") {
+					text, ans, err = genProb(txApp, prob.Id)
+					if err != nil {
+						return err
+					}
+				}
+
+				tick := core.NewRecord(coll)
+				tick.Set("team", team.Id)
+				tick.Set("prob", prob.Id)
+				tick.Set("code", security.RandomString(7))
+				tick.Set("text", text)
+				tick.Set("answer", ans)
+
+				if err := txApp.Save(tick); err != nil {
+					return err
+				}
+
+				gamedata.Bought = append(gamedata.Bought, prob.Id)
+
+				txPrinterProbs = append(txPrinterProbs, PrinterProb{
+					Diff:     prob.GetString("diff"),
+					Name:     prob.GetString("name"),
+					Id:       prob.Id,
+					TeamName: team.GetString("name"),
+					Code:     tick.GetString("code"),
+				})
+				txItems = append(txItems, cashPurchasedItem{
+					ProbId:   prob.Id,
+					TicketId: tick.Id,
+					Price:    item.price,
+					Infinite: prob.GetBool("infinite"),
+				})
 			}
 
-			infinite := prob.GetBool("infinite")
-			if !infinite {
-				gamedata.Free = slices.DeleteFunc(gamedata.Free, func(a string) bool { return a == prob.Id })
-			}
-			gamedata.Bought = append(gamedata.Bought, prob.Id)
-			gamedata.Money -= price
+			gamedata.Money -= totalPrice
 
 			datab, err := json.Marshal(gamedata)
 			if err != nil {
@@ -465,24 +520,15 @@ func registerCashRoutes(r *router.Router[*core.RequestEvent]) {
 				return err
 			}
 
-			printerProb = PrinterProb{
-				Diff:     prob.GetString("diff"),
-				Name:     prob.GetString("name"),
-				Id:       prob.Id,
-				TeamName: team.GetString("name"),
-				Code:     tick.GetString("code"),
-			}
+			printerProbs = txPrinterProbs
 			lastAction = cashLastAction{
-				TeamId:   team.Id,
-				ProbId:   prob.Id,
-				TicketId: tick.Id,
-				Price:    price,
-				Infinite: infinite,
+				TeamId: team.Id,
+				Items:  txItems,
 			}
 			return nil
 		})
 		if err != nil {
-			e.App.Logger().Error("cash team_action_buy failed", "device_id", req.DeviceID, "team_rfid", req.TeamRFID, "uloha", diff, "err", err)
+			e.App.Logger().Error("cash team_action_buy failed", "device_id", req.DeviceID, "team_rfid", req.TeamRFID, "ulohy_A", req.UlohyA, "ulohy_B", req.UlohyB, "ulohy_C", req.UlohyC, "err", err)
 			return e.JSON(http.StatusOK, map[string]bool{"success": false})
 		}
 
@@ -492,10 +538,12 @@ func registerCashRoutes(r *router.Router[*core.RequestEvent]) {
 
 		printid := strconv.Itoa(req.DeviceID)
 		if ch, ok := printSocketChanMap[printid]; ok {
-			select {
-			case ch <- printerProb:
-			default:
-				e.App.Logger().Warn("printer channel full, dropping print job", "device_id", req.DeviceID, "code", printerProb.Code)
+			for _, printerProb := range printerProbs {
+				select {
+				case ch <- printerProb:
+				default:
+					e.App.Logger().Warn("printer channel full, dropping print job", "device_id", req.DeviceID, "code", printerProb.Code)
+				}
 			}
 		} else {
 			e.App.Logger().Warn("unknown printer device_id", "device_id", req.DeviceID)
@@ -520,7 +568,7 @@ func registerCashRoutes(r *router.Router[*core.RequestEvent]) {
 			delete(cashLastActionMap, req.DeviceID)
 		}
 		cashLastActionMu.Unlock()
-		if !ok {
+		if !ok || len(lastAction.Items) == 0 {
 			return e.JSON(http.StatusOK, map[string]bool{"success": false})
 		}
 
@@ -535,22 +583,25 @@ func registerCashRoutes(r *router.Router[*core.RequestEvent]) {
 				return err
 			}
 
-			idx := -1
-			for i := len(gamedata.Bought) - 1; i >= 0; i-- {
-				if gamedata.Bought[i] == lastAction.ProbId {
-					idx = i
-					break
+			for j := len(lastAction.Items) - 1; j >= 0; j-- {
+				item := lastAction.Items[j]
+				idx := -1
+				for i := len(gamedata.Bought) - 1; i >= 0; i-- {
+					if gamedata.Bought[i] == item.ProbId {
+						idx = i
+						break
+					}
 				}
-			}
-			if idx == -1 {
-				return errors.New("problem not in bought list")
-			}
-			gamedata.Bought = append(gamedata.Bought[:idx], gamedata.Bought[idx+1:]...)
+				if idx == -1 {
+					return errors.New("problem not in bought list")
+				}
+				gamedata.Bought = append(gamedata.Bought[:idx], gamedata.Bought[idx+1:]...)
 
-			if !lastAction.Infinite && !slices.Contains(gamedata.Free, lastAction.ProbId) {
-				gamedata.Free = append(gamedata.Free, lastAction.ProbId)
+				if !item.Infinite && !slices.Contains(gamedata.Free, item.ProbId) {
+					gamedata.Free = append(gamedata.Free, item.ProbId)
+				}
+				gamedata.Money += item.Price
 			}
-			gamedata.Money += lastAction.Price
 
 			datab, err := json.Marshal(gamedata)
 			if err != nil {
@@ -562,9 +613,11 @@ func registerCashRoutes(r *router.Router[*core.RequestEvent]) {
 				return err
 			}
 
-			if tick, err := txApp.FindRecordById("tickets", lastAction.TicketId); err == nil {
-				if err := txApp.Delete(tick); err != nil {
-					return err
+			for _, item := range lastAction.Items {
+				if tick, err := txApp.FindRecordById("tickets", item.TicketId); err == nil {
+					if err := txApp.Delete(tick); err != nil {
+						return err
+					}
 				}
 			}
 
