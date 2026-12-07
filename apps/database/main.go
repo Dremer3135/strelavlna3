@@ -1395,14 +1395,14 @@ func main() {
 			}
 
 			state := "invalid"
-			if slices.Contains(gamedata.Bought, tick.GetString("prob")) {
-				state = "bought"
-			}
 			if slices.Contains(gamedata.Solved, tick.GetString("prob")) {
 				state = "solved"
 			}
 			if slices.Contains(gamedata.Sold, tick.GetString("prob")) {
 				state = "sold"
+			}
+			if slices.Contains(gamedata.Bought, tick.GetString("prob")) {
+				state = "bought"
 			}
 
 			return e.JSON(200, map[string]any{
@@ -1448,12 +1448,14 @@ func main() {
 					return err
 				}
 
-				if !slices.Contains(gamedata.Bought, tick.GetString("prob")) {
+				probID := tick.GetString("prob")
+				idx := slices.Index(gamedata.Bought, probID)
+				if idx == -1 {
 					return errors.New("not bought")
 				}
 
-				gamedata.Bought = slices.DeleteFunc(gamedata.Bought, func(a string) bool { return a == tick.GetString("prob") })
-				gamedata.Solved = append(gamedata.Solved, tick.GetString("prob"))
+				gamedata.Bought = slices.Delete(gamedata.Bought, idx, idx+1)
+				gamedata.Solved = append(gamedata.Solved, probID)
 
 				prob, err := txApp.FindRecordById("probs", tick.GetString("prob"))
 				if err != nil {
@@ -1519,12 +1521,14 @@ func main() {
 					return err
 				}
 
-				if !slices.Contains(gamedata.Bought, tick.GetString("prob")) {
+				probID := tick.GetString("prob")
+				idx := slices.Index(gamedata.Bought, probID)
+				if idx == -1 {
 					return errors.New("not bought")
 				}
 
-				gamedata.Bought = slices.DeleteFunc(gamedata.Bought, func(a string) bool { return a == tick.GetString("prob") })
-				gamedata.Sold = append(gamedata.Sold, tick.GetString("prob"))
+				gamedata.Bought = slices.Delete(gamedata.Bought, idx, idx+1)
+				gamedata.Sold = append(gamedata.Sold, probID)
 
 				prob, err := txApp.FindRecordById("probs", tick.GetString("prob"))
 				if err != nil {
