@@ -1,658 +1,2789 @@
 <script lang="ts">
-    import { onMount, onDestroy } from "svelte";
-    // import skrat from "$lib/assets/images/SKRAT.svg";
+	import { onMount, onDestroy } from 'svelte';
+	import {
+		BRAND_COLORS,
+		PIXEL_TEMPLATES,
+		STEM_SYMBOLS,
+		sfx
+	} from './sfx';
 
-    const DT = 1/60;
+	// 3D Warp & Camera Constants
+	const SPAWN_DIST = 115;
+	const EXPLOSION_OFFSET = 12;
+	const FDIST = 920;
+	const BASE_SIZE = 0.55;
+	const BASE_CAMERA_SPEED = 6.5;
 
-    const SPAWN_DIST = 100
-    const EXPLOSION_OFFSET = 10; // Distance in front of camera to explode
+	const MAX_CUBES = 250;
+	const MAX_PARTICLES = 720;
+	const STORAGE_KEY = 'strelavlna_countdown_v2';
 
-    const FDIST = 1000;
-    const SIZE = 0.5;
-    const CAMERA_SPEED = 5;
+	type BrandMode = 'both' | 'strela' | 'vlna' | 'minimal';
+	type IntensityMode = 'normal' | 'party' | 'chill';
+	type Phase = 'before' | 'running' | 'ended';
+	type CubeShape = 'single' | 'clump' | 'question' | 'strela' | 'vlna' | 'symbol' | 'beat';
 
-    const collors: string[] = ["#9500EB", "#EB0072", "#EB6E00", "#EBAD00"];
+	type Vector2 = { x: number; y: number };
+	type Vector3 = { x: number; y: number; z: number };
 
-    let width = $state(0);
-    let height = $state(0);
+	type FallingCube = {
+		position: Vector3;
+		drift: Vector2;
+		orientation: number;
+		angularSpeed: number;
+		color: number;
+		shape: CubeShape;
+		scale: number;
+		symbol?: string;
+		cluster?: boolean;
+	};
 
-    let canvas: HTMLCanvasElement;
-    let ctx: CanvasRenderingContext2D | null;
+	type Particle = {
+		position: Vector3;
+		velocity: Vector3;
+		life: number;
+		maxLife: number;
+		color: string;
+		size: number;
+		rotation: number;
+		rotSpeed: number;
+		is2D?: boolean;
+		gravity?: number;
+		trail?: boolean;
+	};
 
-    let xOftset = 0;
-    let xOftsetTarget = 0;
+	type Shockwave = {
+		x: number;
+		y: number;
+		radius: number;
+		maxRadius: number;
+		life: number;
+		maxLife: number;
+		color: string;
+		roundedSquare: boolean;
+		dashed: boolean;
+		lineWidth: number;
+	};
 
-    let showDatePicker = $state(false);
-    
-    // Helper to format Date to "YYYY-MM-DDTHH:mm" for input
-    const formatDateForInput = (date: Date) => {
-        const offset = date.getTimezoneOffset();
-        const localDate = new Date(date.getTime() - (offset*60*1000));
-        return localDate.toISOString().slice(0, 16);
-    };
+	type FireworkRocket = {
+		x: number;
+		y: number;
+		vx: number;
+		vy: number;
+		targetY: number;
+		colorIdx: number;
+		trailTimer: number;
+	};
 
-    let startDateVal = $state(formatDateForInput(new Date()));
-    let endDateVal = $state(formatDateForInput(new Date(new Date().getTime() + 60 * 60 * 1000))); // Default +1 hour
-    let fontSizeVal = $state(100);
+	type Comet = {
+		x: number;
+		y: number;
+		vx: number;
+		vy: number;
+		colorIdx: number;
+		life: number;
+		maxLife: number;
+		emitTimer: number;
+	};
 
-    let timeLeft = $state("00:00:00");
-    let blinking = $state(false);
+	type DopplerWave = {
+		progress: number; // 0..1 across screen
+		direction: 1 | -1;
+		colorOffset: number;
+		amplitude: number;
+	};
 
-    let creditsHovered = $state(false);
+	type PortalFrame = {
+		z: number;
+		colorIdx: number;
+		rotation: number;
+	};
 
-    let interval: any;
-    let animationFrameId: number;
+	// Helper to format Date to "YYYY-MM-DDTHH:mm" for datetime-local input
+	const formatDateForInput = (date: Date) => {
+		const offset = date.getTimezoneOffset();
+		const localDate = new Date(date.getTime() - offset * 60 * 1000);
+		return localDate.toISOString().slice(0, 16);
+	};
 
-    // Time sync state
-    let startTime = 0;
-    let nextBeatIndex = 0; // Tracks which second we need to spawn next
+	// Reactive Viewport & UI State
+	let width = $state(0);
+	let height = $state(0);
+	let canvas: HTMLCanvasElement;
+	let ctx: CanvasRenderingContext2D | null = null;
 
-    onMount(() => {
-        ctx = canvas.getContext("2d");
-        
-        // Initialize start time for sync
-        startTime = Date.now();
-        // Determine the first beat index based on current time
-        nextBeatIndex = Math.ceil((Date.now() - startTime) / 1000);
+	let showSettings = $state(false);
+	let creditsHovered = $state(false);
 
-        animationFrame();
+	let startDateVal = $state(formatDateForInput(new Date()));
+	let endDateVal = $state(formatDateForInput(new Date(Date.now() + 60 * 60 * 1000)));
+	let fontSizeVal = $state(118);
 
-        interval = setInterval(updateTime, 1000);
-        updateTime();
-    });
+	let brandMode = $state<BrandMode>('both');
+	let customLabel = $state('');
+	let intensityMode = $state<IntensityMode>('party');
+	let bouncerEnabled = $state(true);
+	let showProgressBar = $state(true);
+	let soundEnabled = $state(false);
 
-    onDestroy(() => {
-        if (interval) clearInterval(interval);
-        if (animationFrameId) cancelAnimationFrame(animationFrameId);
-    });
+	// Live Clock & Phase State
+	let phase = $state<Phase>('running');
+	let hoursStr = $state('01');
+	let minutesStr = $state('00');
+	let secondsStr = $state('00');
+	let totalSecondsLeft = $state(3600);
+	let progressRatio = $state(0); // 0..1
 
-    function updateTime() {
-        const now = new Date();
-        const start = new Date(startDateVal);
-        const end = new Date(endDateVal);
-        let diff = 0;
+	// Visual Reactive HUD State
+	let beatColorIdx = $state(0);
+	let beatPulse = $state(0); // 1 -> 0 spring decay on each second
+	let shakeOffset = $state<Vector2>({ x: 0, y: 0 });
+	let parallaxUI = $state<Vector2>({ x: 0, y: 0 });
+	let ghostNumber = $state<{ text: string; key: number } | null>(null);
+	let bannerToast = $state<{ text: string; color: string; key: number } | null>(null);
+	let cornerHits = $state(0);
 
-        blinking = false;
+	// Track previous digit characters (aligned from right) so only changing digits pop
+	let prevChars = $state<string[]>(['0', '1', '0', '0', '0', '0']);
+	let digitPopKeys = $state<number[]>([0, 0, 0, 0, 0, 0]);
 
-        if (now < start) {
-            diff = start.getTime() - now.getTime();
-        } else if (now < end) {
-            diff = end.getTime() - now.getTime();
-        } else {
-            timeLeft = "--:--:--";
-            blinking = true;
-            return;
-        }
+	// Engine State (non-reactive for 60fps canvas loop)
+	let animationFrameId = 0;
+	let startTime = 0;
+	let nextBeatIndex = 0;
+	let lastClockSec = -1;
+	let prevPhase: Phase | null = null;
+	let speedMultiplier = 1;
 
-        const hours = Math.floor(diff / (1000 * 60 * 60));
-        const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-        const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+	let cameraPosition: Vector3 = { x: 0, y: 0, z: 0 };
+	let camTargetXY: Vector2 = { x: 0, y: 0 };
+	let lastMousePos: Vector2 | null = null;
+	let mouseTrailCooldown = 0;
 
-        timeLeft = `${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-    }
-    
-    type Vector2 = {
-        x: number,
-        y: number
-    }
-    
-    type Vector3 = {
-        x: number,
-        y: number,
-        z: number
-    }
+	let fallingCubes: FallingCube[] = [];
+	let particles: Particle[] = [];
+	let shockwaves: Shockwave[] = [];
+	let rockets: FireworkRocket[] = [];
+	let comets: Comet[] = [];
+	let dopplerWaves: DopplerWave[] = [];
+	let portalFrames: PortalFrame[] = [];
 
-    type FallingCube = {
-        position: Vector3,
-        // speed: Vector2,
-        orientation: number,
-        angularSpeed: number,
-        color: number,
-        type: 'random' | 'beat',
-        // size: number,
-        // paralaxCof: number
-    }
+	// Ambient event timers
+	let cometTimer = 7;
+	let dopplerTimer = 13;
+	let finaleFireworkTimer = 0;
+	let shakeIntensity = 0;
+	let toastTimeout: ReturnType<typeof setTimeout> | null = null;
 
-    type Particle = {
-        position: Vector3,
-        velocity: Vector3,
-        life: number,
-        maxLife: number,
-        color: string
-    }
+	// Bouncing Mystery [?] Block state
+	let bouncer = {
+		x: 140,
+		y: 140,
+		vx: 165,
+		vy: 132,
+		size: 68,
+		colorIdx: 0,
+		scaleX: 1,
+		scaleY: 1,
+		trailTimer: 0,
+		initialized: false
+	};
 
-    let fallingCubes: FallingCube[] = [];
-    let particles: Particle[] = [];
-    let cameraPosition: Vector3 = {x: 0, y: 0, z: 0}
+	const activeBrandColor = $derived(BRAND_COLORS[beatColorIdx % 4]);
 
-    function addRandomCube() {
-        // Only spawn if within the time window
-        const now = Date.now();
-        const start = new Date(startDateVal).getTime();
-        const end = new Date(endDateVal).getTime();
+	const headerTitle = $derived.by(() => {
+		if (brandMode === 'strela') return 'PRAŽSKÁ STŘELA';
+		if (brandMode === 'vlna') return 'DOPPLEROVA VLNA';
+		if (brandMode === 'both') return 'PRAŽSKÁ STŘELA  •  DOPPLEROVA VLNA';
+		return '';
+	});
 
-        // Shift window by flight time (20s) so cubes appear at camera at start time
-        const flightTime = (SPAWN_DIST / CAMERA_SPEED) * 1000;
-        if (now < start - flightTime || now > end - flightTime) return;
+	const phaseSubtitle = $derived.by(() => {
+		if (customLabel.trim().length > 0) return customLabel.trim();
+		if (phase === 'before') return 'DO ZAČÁTKU SOUTĚŽE';
+		if (phase === 'running') {
+			if (totalSecondsLeft <= 10) return 'FINÁLNÍ ODPOČET!';
+			if (totalSecondsLeft <= 60) return 'POSLEDNÍ MINUTA!';
+			return 'ZBÝVÁ DO KONCE';
+		}
+		return 'ČAS VYPRŠEL!';
+	});
 
-        // Spawn random cubes ahead of the camera
-        let x = 0, y = 0;
-        
-        // Ensure we don't spawn in the central corridor (where beat cubes are)
-        do {
-            x = (Math.random() - 0.5) * 50;
-            y = (Math.random() - 0.5) * 50;
-        } while (Math.abs(x) < 8 && Math.abs(y) < 8); // Exclusion zone slightly larger than beat area
+	const isFinalMinute = $derived(phase !== 'ended' && totalSecondsLeft <= 60 && totalSecondsLeft > 0);
+	const isFinalTen = $derived(phase !== 'ended' && totalSecondsLeft <= 10 && totalSecondsLeft > 0);
 
-        let position: Vector3 = { x, y, z: cameraPosition.z + SPAWN_DIST };
-        let orientation: number = Math.random()*360;
-        let angularSpeed: number = (Math.random()*2 - 1) * 90;
-        let color: number = Math.floor(Math.random()*4);
-        // fallingCubes.push();
-        fallingCubes = [{ position, orientation, angularSpeed, color, type: 'random' }, ...fallingCubes];
-    }
+	// 28 rounded pixel segments for the StřelaVlna progress bar
+	const PROGRESS_SEGMENTS = 28;
+	const filledSegments = $derived(Math.round(progressRatio * PROGRESS_SEGMENTS));
 
-    function spawnBeatCubes() {
-        // Calculate the Z horizon we want to populate
-        // We want to ensure cubes are spawned up to SPAWN_DIST ahead
-        const horizonZ = cameraPosition.z + SPAWN_DIST;
-        
-        // Check if the next beat index is within the horizon
-        while (true) {
-            // Calculate absolute time for this beat
-            const beatTime = startTime + nextBeatIndex * 1000;
-            const beatZ = (beatTime - startTime) / 1000 * CAMERA_SPEED + EXPLOSION_OFFSET;
+	function triggerToast(text: string, color: string = BRAND_COLORS[0], durationMs = 2800) {
+		bannerToast = { text, color, key: Date.now() + Math.random() };
+		if (toastTimeout) clearTimeout(toastTimeout);
+		toastTimeout = setTimeout(() => {
+			bannerToast = null;
+		}, durationMs);
+	}
 
-            // If this beat is beyond the horizon, stop spawning
-            if (beatZ > horizonZ) break;
+	function loadSavedSettings() {
+		try {
+			const raw = localStorage.getItem(STORAGE_KEY);
+			if (!raw) return;
+			const parsed = JSON.parse(raw);
+			if (parsed.savedAt && Date.now() - parsed.savedAt < 18 * 60 * 60 * 1000) {
+				if (parsed.startDateVal) startDateVal = parsed.startDateVal;
+				if (parsed.endDateVal) endDateVal = parsed.endDateVal;
+			}
+			if (typeof parsed.fontSizeVal === 'number') fontSizeVal = parsed.fontSizeVal;
+			if (parsed.brandMode) brandMode = parsed.brandMode;
+			if (typeof parsed.customLabel === 'string') customLabel = parsed.customLabel;
+			if (parsed.intensityMode) intensityMode = parsed.intensityMode;
+			if (typeof parsed.bouncerEnabled === 'boolean') bouncerEnabled = parsed.bouncerEnabled;
+			if (typeof parsed.showProgressBar === 'boolean') showProgressBar = parsed.showProgressBar;
+		} catch {
+			// Ignore storage errors
+		}
+	}
 
-            // Only spawn if within the start/end window
-            const start = new Date(startDateVal).getTime();
-            const end = new Date(endDateVal).getTime();
+	function saveSettings() {
+		try {
+			localStorage.setItem(
+				STORAGE_KEY,
+				JSON.stringify({
+					savedAt: Date.now(),
+					startDateVal,
+					endDateVal,
+					fontSizeVal,
+					brandMode,
+					customLabel,
+					intensityMode,
+					bouncerEnabled,
+					showProgressBar
+				})
+			);
+		} catch {
+			// Ignore storage errors
+		}
+	}
 
-            // Add small buffer to end time to ensure last cube isn't skipped due to float math
-            if (beatTime >= start && beatTime <= end + 100) {
-                let position: Vector3 = { 
-                    x: (Math.random() - 0.5) * 10, // Random X within central area (tighter)
-                    y: (Math.random() - 0.5) * 10, // Random Y within central area (tighter)
-                    z: beatZ
-                };
-                let orientation: number = Math.random() * 360; 
-                let angularSpeed: number = (Math.random() * 2 - 1) * 90;
-                let color: number = nextBeatIndex % 4; // Cycle colors
-                
-                fallingCubes = [{ position, orientation, angularSpeed, color, type: 'beat' }, ...fallingCubes];
-            }
-            
-            nextBeatIndex++;
-        }
-    }
+	$effect(() => {
+		// Persist settings whenever changed
+		void [
+			startDateVal,
+			endDateVal,
+			fontSizeVal,
+			brandMode,
+			customLabel,
+			intensityMode,
+			bouncerEnabled,
+			showProgressBar
+		];
+		if (typeof window !== 'undefined') {
+			saveSettings();
+		}
+	});
 
-    function createExplosion(pos: Vector3, colorIdx: number) {
-        const color = collors[colorIdx];
-        for (let i = 0; i < 40; i++) {
-            const speed = 5 + Math.random() * 10; // Faster particles
-            const angle = Math.random() * Math.PI * 2;
-            const zSpeed = (Math.random() - 0.5) * 30; // High Z speed for 3D effect
-            
-            particles.push({
-                position: { x: pos.x, y: pos.y, z: pos.z }, 
-                velocity: {
-                    x: Math.cos(angle) * speed,
-                    y: Math.sin(angle) * speed,
-                    z: zSpeed
-                },
-                life: 1.0,
-                maxLife: 1.0,
-                color: color
-            });
-        }
-    }
+	$effect(() => {
+		sfx.enabled = soundEnabled;
+	});
 
-    function updateParticles(dt: number) {
-        for (let p of particles) {
-            p.position.x += p.velocity.x * dt;
-            p.position.y += p.velocity.y * dt;
-            p.position.z += p.velocity.z * dt;
-            p.life -= dt * 1.5; // Fade out slightly faster
-        }
-        particles = particles.filter(p => p.life > 0);
-    }
+	onMount(() => {
+		loadSavedSettings();
+		ctx = canvas.getContext('2d');
 
-    function updateCubes(dt: number) {
-        let cubesToRemove: number[] = [];
+		// Align startTime to exact wall-clock second boundary so beat explosions hit right on digit change
+		startTime = Math.floor(Date.now() / 1000) * 1000;
+		nextBeatIndex = Math.ceil((Date.now() - startTime) / 1000);
 
-        // Update orientations
-        for (let cube of fallingCubes) {
-            cube.orientation += cube.angularSpeed * dt;
-        }
+		// Pre-populate 3D portal tunnel frames & initial starfield cubes
+		for (let i = 1; i <= 7; i++) {
+			portalFrames.push({
+				z: i * 18,
+				colorIdx: i % 4,
+				rotation: (i % 2 === 0 ? 1 : -1) * 0.03
+			});
+		}
+		for (let i = 0; i < 45; i++) {
+			addRandomCube(Math.random() * SPAWN_DIST);
+		}
 
-        // Check for beat cubes passing camera
-        // Since we modify the array, we iterate carefully or filter
-        let nextCubes: FallingCube[] = [];
-        
-        for (let cube of fallingCubes) {
-            // Logic for beat cubes explosion
-            if (cube.type === 'beat') {
-                if (cube.position.z <= cameraPosition.z + EXPLOSION_OFFSET) {
-                    createExplosion(cube.position, cube.color);
-                    continue; // Remove this cube (explode)
-                }
-            } else {
-                // Random cubes just despawn when behind camera
-                if (cube.position.z <= cameraPosition.z) {
-                    continue;
-                }
-            }
-            nextCubes.push(cube);
-        }
-        fallingCubes = nextCubes;
-    }
+		syncClock(true);
+		animationFrameId = requestAnimationFrame(animationFrame);
+	});
 
-    function renderParticles() {
-        if (!ctx) return;
-        
-        let screenCenter: Vector2 = {x: width/2, y: height/2};
+	onDestroy(() => {
+		if (animationFrameId) cancelAnimationFrame(animationFrameId);
+		if (toastTimeout) clearTimeout(toastTimeout);
+	});
 
-        for (let p of particles) {
-            let dx = p.position.x - cameraPosition.x;
-            let dy = p.position.y - cameraPosition.y;
-            let dz = p.position.z - cameraPosition.z;
+	function updateDigitsWithPop(h: string, m: string, s: string, initial = false) {
+		hoursStr = h;
+		minutesStr = m;
+		secondsStr = s;
+		const nextChars = [...h.split(''), ...m.split(''), ...s.split('')];
+		if (!initial) {
+			const nextKeys = Array.from({ length: nextChars.length }, (_, idx) => {
+				const oldIdx = prevChars.length - (nextChars.length - idx);
+				const prevKey = oldIdx >= 0 ? (digitPopKeys[oldIdx] ?? 0) : 0;
+				const prevChar = oldIdx >= 0 ? prevChars[oldIdx] : '';
+				return nextChars[idx] !== prevChar ? prevKey + 1 : prevKey;
+			});
+			digitPopKeys = nextKeys;
+		} else {
+			digitPopKeys = Array(nextChars.length).fill(0);
+		}
+		prevChars = nextChars;
+	}
 
-            // Simple projection - if particle is behind camera, don't draw (unless very close)
-            // Allow drawing slightly behind for explosion effect feel? No, standard projection.
-            if (dz < 0.1) continue; // Don't draw if behind or too close
+	function syncClock(initial = false) {
+		const nowMs = Date.now();
+		const currentWallSec = Math.floor(nowMs / 1000);
+		if (!initial && currentWallSec === lastClockSec) return;
+		lastClockSec = currentWallSec;
 
-            let x = screenCenter.x + dx * (FDIST/dz);
-            let y = screenCenter.y + dy * (FDIST/dz);
+		const startMs = new Date(startDateVal).getTime();
+		const endMs = new Date(endDateVal).getTime();
 
-            let size = (FDIST / dz * SIZE) * 0.25; // Particles size (half radius)
+		let nextPhase: Phase = 'running';
+		let diffMs = 0;
 
-            ctx.fillStyle = p.color;
-            ctx.globalAlpha = Math.max(0, p.life);
-            
-            ctx.beginPath();
-            ctx.arc(x, y, size, 0, Math.PI * 2);
-            ctx.fill();
-        }
-        ctx.globalAlpha = 1;
-    }
+		if (nowMs < startMs) {
+			nextPhase = 'before';
+			diffMs = startMs - nowMs;
+			// Progress toward start (cap reference window to 30 mins for smooth visual bar)
+			const preWindow = 30 * 60 * 1000;
+			progressRatio = Math.max(0, Math.min(1, 1 - diffMs / preWindow));
+		} else if (nowMs < endMs) {
+			nextPhase = 'running';
+			diffMs = endMs - nowMs;
+			const totalDuration = Math.max(1000, endMs - startMs);
+			progressRatio = Math.max(0, Math.min(1, (nowMs - startMs) / totalDuration));
+		} else {
+			nextPhase = 'ended';
+			diffMs = 0;
+			progressRatio = 1;
+		}
 
-    function renderCubes() {
-        if(!ctx) return;
+		// Detect live phase transitions for grand celebrations!
+		if (!initial && prevPhase !== null && prevPhase !== nextPhase) {
+			if (prevPhase === 'before' && nextPhase === 'running') {
+				triggerGrandCelebration('SOUTĚŽ ZAČÍNÁ! 🚀', BRAND_COLORS[3]);
+			} else if (nextPhase === 'ended') {
+				triggerGrandCelebration('KONEC SOUTĚŽE! 🎉', BRAND_COLORS[1]);
+			}
+		}
+		prevPhase = nextPhase;
+		phase = nextPhase;
 
-        // console.log("heheheha");
+		if (nextPhase === 'ended') {
+			totalSecondsLeft = 0;
+			updateDigitsWithPop('00', '00', '00', initial);
+			return;
+		}
 
-        ctx.clearRect(0, 0, width, height);
-        
-        let screenCenter: Vector2 = {x: width/2, y: height/2};
-        // console.log(screenCenter.y);
+		const totalSec = Math.max(0, Math.ceil(diffMs / 1000));
+		totalSecondsLeft = totalSec;
 
-        for(let cube of fallingCubes) {
-            let dx = cube.position.x - cameraPosition.x;
-            let dy = cube.position.y - cameraPosition.y;
-            let dz = cube.position.z - cameraPosition.z;
+		const hours = Math.floor(totalSec / 3600);
+		const minutes = Math.floor((totalSec % 3600) / 60);
+		const seconds = totalSec % 60;
 
-            let x = screenCenter.x + dx * (FDIST/dz);
-            let y = screenCenter.y + dy * (FDIST/dz);
+		const hStr = hours.toString().padStart(2, '0');
+		const mStr = minutes.toString().padStart(2, '0');
+		const sStr = seconds.toString().padStart(2, '0');
 
-            let opacity = 1;
-            
-            if (cube.type === 'random') {
-                opacity = Math.max(0, Math.min(1, (SPAWN_DIST - dz) / 20));
-            } else {
-                // Beat cubes shouldn't fade in too aggressively, or maybe they should?
-                // Let's keep them visible.
-                opacity = Math.max(0, Math.min(1, (SPAWN_DIST - dz) / 10));
-            }
-            
-            if (opacity <= 0) continue;
+		updateDigitsWithPop(hStr, mStr, sStr, initial);
 
-            let size = FDIST / dz * SIZE;
-            
-            // console.log(x, y);
+		if (!initial) {
+			sfx.playTick(totalSec);
 
-            ctx.fillStyle = collors[cube.color];
-            ctx.save();
-            ctx.globalAlpha = opacity;
-            ctx.translate(x, y);
-            ctx.rotate(cube.orientation * Math.PI / 180);
+			// Final 60s toast
+			if (totalSec === 60) {
+				triggerToast('POSLEDNÍ MINUTA! ⚡', BRAND_COLORS[2], 3200);
+				spawnDopplerWave();
+				spawnComet();
+			}
 
-            ctx.beginPath();
-            ctx.roundRect(-size/2, -size/2, size, size, 6);
-            ctx.fill();
-            
-            ctx.restore();
-        }
-    }
+			// Minute milestone vortex (:00)
+			if (totalSec > 0 && seconds === 0 && totalSec !== 60) {
+				spawnMinuteVortex();
+			}
 
-    function updateParalax() {
-        xOftset += (xOftsetTarget - xOftset) * 0.05;
-    }
+			// Final 10s giant ghost countdown echo
+			if (totalSec <= 10 && totalSec >= 1) {
+				ghostNumber = { text: totalSec.toString(), key: currentWallSec };
+				shakeIntensity = Math.max(shakeIntensity, 6 + (11 - totalSec) * 1.4);
+			}
+		}
+	}
 
-    function updateCamera() {
-        if (startTime === 0) return;
-        // Sync camera to absolute time
-        let now = Date.now();
-        let elapsed = (now - startTime) / 1000;
-        cameraPosition.z = elapsed * CAMERA_SPEED;
-    }
+	function triggerGrandCelebration(message: string, color: string) {
+		triggerToast(message, color, 5000);
+		sfx.playFinaleFanfare();
+		shakeIntensity = 18;
+		spawnDopplerWave();
+		for (let i = 0; i < 7; i++) {
+			setTimeout(() => {
+				if (width > 0 && height > 0) {
+					launchFirework(
+						width * (0.15 + Math.random() * 0.7),
+						height * (0.18 + Math.random() * 0.42)
+					);
+				}
+			}, i * 180);
+		}
+	}
 
+	function spawnMinuteVortex() {
+		// Spiral of all 4 brand colors down the 3D tunnel + dual fireworks
+		for (let i = 0; i < 16; i++) {
+			if (fallingCubes.length >= MAX_CUBES) break;
+			const angle = (i / 16) * Math.PI * 4;
+			const radius = 9 + (i % 3) * 3;
+			fallingCubes.push({
+				position: {
+					x: Math.cos(angle) * radius,
+					y: Math.sin(angle) * radius,
+					z: cameraPosition.z + 28 + i * 4.5
+				},
+				drift: { x: 0, y: 0 },
+				orientation: (angle * 180) / Math.PI,
+				angularSpeed: 140,
+				color: i % 4,
+				shape: i % 4 === 0 ? 'clump' : 'single',
+				scale: 1.25
+			});
+		}
+		if (width > 0 && height > 0) {
+			launchFirework(width * 0.22, height * 0.32, 0);
+			launchFirework(width * 0.78, height * 0.32, 2);
+		}
+	}
 
-    let lastTime = 0;
+	function pickAmbientShape(): CubeShape {
+		const r = Math.random();
+		if (intensityMode === 'chill') {
+			return r < 0.85 ? 'single' : 'clump';
+		}
+		if (r < 0.62) return 'single';
+		if (r < 0.75) return 'clump';
+		if (r < 0.83) return 'question';
+		if (r < 0.91) return 'symbol';
+		if (brandMode === 'strela') return 'strela';
+		if (brandMode === 'vlna') return 'vlna';
+		return Math.random() < 0.5 ? 'strela' : 'vlna';
+	}
 
-    function animationFrame() {
-        animationFrameId = requestAnimationFrame(animationFrame);
-        
-        let now = performance.now() / 1000;
-        if (lastTime === 0) lastTime = now;
-        let dt = now - lastTime;
-        lastTime = now;
-        
-        // Cap dt to avoid huge jumps if tab inactive
-        if (dt > 0.1) dt = 0.1;
+	function addRandomCube(zOffset = SPAWN_DIST) {
+		if (fallingCubes.length >= MAX_CUBES) return;
 
-        if (Math.random() < 0.2) {
-            addRandomCube();
-        }
+		let x = 0;
+		let y = 0;
+		// Keep central corridor clear for hero beat blocks & timer readability
+		do {
+			x = (Math.random() - 0.5) * 64;
+			y = (Math.random() - 0.5) * 48;
+		} while (Math.abs(x) < 9 && Math.abs(y) < 7);
 
-        // updateParalax();
-        updateCamera();
-        spawnBeatCubes();
-        updateCubes(dt);
-        updateParticles(dt);
-        
-        renderCubes();
-        renderParticles();
+		const shape = pickAmbientShape();
+		fallingCubes.push({
+			position: { x, y, z: cameraPosition.z + zOffset },
+			drift: {
+				x: (Math.random() - 0.5) * 0.8,
+				y: (Math.random() - 0.5) * 0.8
+			},
+			orientation: Math.random() * 360,
+			angularSpeed: (Math.random() * 2 - 1) * 95,
+			color: Math.floor(Math.random() * 4),
+			shape,
+			scale: shape === 'single' ? 0.7 + Math.random() * 0.9 : 0.85 + Math.random() * 0.45,
+			symbol:
+				shape === 'symbol'
+					? STEM_SYMBOLS[Math.floor(Math.random() * STEM_SYMBOLS.length)]
+					: undefined
+		});
+	}
 
-        // console.log("lalal");
-    }
+	function spawnBeatCubes() {
+		// Fast-forward nextBeatIndex if tab was inactive so we don't dump dozens of explosions at once
+		const currentElapsedSec = (Date.now() - startTime) / 1000;
+		if (currentElapsedSec - nextBeatIndex > 2) {
+			nextBeatIndex = Math.floor(currentElapsedSec);
+		}
 
+		const horizonZ = cameraPosition.z + SPAWN_DIST;
+		while (true) {
+			const beatZ = nextBeatIndex * BASE_CAMERA_SPEED + EXPLOSION_OFFSET;
+			if (beatZ > horizonZ) break;
 
+			const spread = isFinalTen ? 3.5 : 8.5;
+			fallingCubes.push({
+				position: {
+					x: (Math.random() - 0.5) * spread,
+					y: (Math.random() - 0.5) * spread,
+					z: beatZ
+				},
+				drift: { x: 0, y: 0 },
+				orientation: Math.random() * 360,
+				angularSpeed: (Math.random() * 2 - 1) * (isFinalMinute ? 180 : 100),
+				color: Math.abs(nextBeatIndex) % 4,
+				shape: 'beat',
+				scale: isFinalTen ? 1.55 : isFinalMinute ? 1.25 : 1.05,
+				cluster: isFinalMinute || nextBeatIndex % 10 === 0
+			});
+
+			nextBeatIndex++;
+		}
+	}
+
+	function createBeatExplosion(pos: Vector3, colorIdx: number, isCluster = false) {
+		const color = BRAND_COLORS[colorIdx % 4];
+		beatColorIdx = colorIdx % 4;
+		beatPulse = isFinalTen ? 1.45 : isFinalMinute ? 1.15 : 0.85;
+
+		if (isFinalMinute && !isFinalTen) {
+			shakeIntensity = Math.max(shakeIntensity, 3.2);
+		}
+
+		const count =
+			intensityMode === 'chill' ? 28 : isFinalTen ? 85 : isCluster ? 65 : 46;
+
+		for (let i = 0; i < count; i++) {
+			if (particles.length >= MAX_PARTICLES) break;
+			const speed = (6 + Math.random() * 15) * (isFinalTen ? 1.35 : 1);
+			const angle = Math.random() * Math.PI * 2;
+			const zSpeed = (Math.random() - 0.45) * 34;
+			const pColor =
+				isCluster || isFinalTen ? BRAND_COLORS[(colorIdx + i) % 4] : color;
+
+			particles.push({
+				position: { x: pos.x, y: pos.y, z: pos.z },
+				velocity: {
+					x: Math.cos(angle) * speed,
+					y: Math.sin(angle) * speed,
+					z: zSpeed
+				},
+				life: 1.0,
+				maxLife: 1.0,
+				color: pColor,
+				size: 0.16 + Math.random() * 0.24,
+				rotation: Math.random() * Math.PI * 2,
+				rotSpeed: (Math.random() - 0.5) * 10
+			});
+		}
+
+		// Project 3D explosion center to screen for expanding StřelaVlna shockwave rings
+		const dz = Math.max(1, pos.z - cameraPosition.z);
+		const sx = width / 2 + (pos.x - cameraPosition.x) * (FDIST / dz);
+		const sy = height / 2 + (pos.y - cameraPosition.y) * (FDIST / dz);
+
+		shockwaves.push({
+			x: sx,
+			y: sy,
+			radius: 24,
+			maxRadius: isFinalTen ? Math.min(width, height) * 0.62 : Math.min(width, height) * 0.36,
+			life: 1,
+			maxLife: 1,
+			color,
+			roundedSquare: true,
+			dashed: false,
+			lineWidth: isFinalTen ? 5 : 3
+		});
+
+		if (isCluster || isFinalTen || intensityMode === 'party') {
+			shockwaves.push({
+				x: sx,
+				y: sy,
+				radius: 14,
+				maxRadius: Math.min(width, height) * (isFinalTen ? 0.78 : 0.48),
+				life: 0.85,
+				maxLife: 0.85,
+				color: BRAND_COLORS[(colorIdx + 1) % 4],
+				roundedSquare: true,
+				dashed: true,
+				lineWidth: 2.5
+			});
+		}
+	}
+
+	function launchFirework(targetX: number, targetY: number, forcedColor?: number) {
+		if (width <= 0 || height <= 0) return;
+		const colorIdx = forcedColor ?? Math.floor(Math.random() * 4);
+		const startX = targetX + (Math.random() - 0.5) * 140;
+		const startY = height + 15;
+		const flightTime = 0.55 + Math.random() * 0.2;
+		rockets.push({
+			x: startX,
+			y: startY,
+			vx: (targetX - startX) / flightTime,
+			vy: (targetY - startY) / flightTime,
+			targetY,
+			colorIdx,
+			trailTimer: 0
+		});
+	}
+
+	function detonateFirework2D(x: number, y: number, colorIdx: number, mega = false) {
+		sfx.playFirework();
+		const count = mega ? 76 : 48;
+		for (let i = 0; i < count; i++) {
+			if (particles.length >= MAX_PARTICLES) break;
+			const ring = i % 2 === 0 ? 1 : 0.58;
+			const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.18;
+			const speed = (130 + Math.random() * 210) * ring * (mega ? 1.35 : 1);
+			const col = mega ? BRAND_COLORS[i % 4] : BRAND_COLORS[(colorIdx + (i % 2)) % 4];
+			particles.push({
+				position: { x, y, z: 0 },
+				velocity: {
+					x: Math.cos(angle) * speed,
+					y: Math.sin(angle) * speed,
+					z: 0
+				},
+				life: 1.0,
+				maxLife: 1.0,
+				color: col,
+				size: (mega ? 7 : 5.5) + Math.random() * 5,
+				rotation: Math.random() * Math.PI * 2,
+				rotSpeed: (Math.random() - 0.5) * 9,
+				is2D: true,
+				gravity: 190,
+				trail: i % 3 === 0
+			});
+		}
+
+		shockwaves.push({
+			x,
+			y,
+			radius: 10,
+			maxRadius: mega ? 260 : 165,
+			life: 1,
+			maxLife: 1,
+			color: BRAND_COLORS[colorIdx % 4],
+			roundedSquare: true,
+			dashed: true,
+			lineWidth: mega ? 4 : 2.5
+		});
+	}
+
+	function spawnComet() {
+		if (width <= 0 || height <= 0) return;
+		const fromLeft = Math.random() < 0.5;
+		const startX = fromLeft ? -60 : width + 60;
+		const startY = height * (0.12 + Math.random() * 0.65);
+		const angle = fromLeft
+			? (Math.random() - 0.5) * 0.55
+			: Math.PI + (Math.random() - 0.5) * 0.55;
+		const speed = 780 + Math.random() * 320;
+		comets.push({
+			x: startX,
+			y: startY,
+			vx: Math.cos(angle) * speed,
+			vy: Math.sin(angle) * speed,
+			colorIdx: Math.floor(Math.random() * 4),
+			life: 1.8,
+			maxLife: 1.8,
+			emitTimer: 0
+		});
+	}
+
+	function spawnDopplerWave() {
+		dopplerWaves.push({
+			progress: 0,
+			direction: Math.random() < 0.5 ? 1 : -1,
+			colorOffset: Math.floor(Math.random() * 4),
+			amplitude: 38 + Math.random() * 26
+		});
+	}
+
+	function forceCornerHitDemo() {
+		if (!bouncerEnabled) bouncerEnabled = true;
+		// Aim mystery block right into bottom-right corner so kids can witness a live corner hit!
+		bouncer.x = Math.max(80, width - bouncer.size - 150);
+		bouncer.y = Math.max(80, height - bouncer.size - 150);
+		bouncer.vx = 210;
+		bouncer.vy = 210;
+	}
+
+	function updateBouncer(dt: number) {
+		if (!bouncerEnabled || width < 200 || height < 200) return;
+
+		if (!bouncer.initialized) {
+			bouncer.x = Math.min(width - 120, Math.max(60, width * 0.16));
+			bouncer.y = Math.min(height - 120, Math.max(60, height * 0.24));
+			bouncer.initialized = true;
+		}
+
+		// Spring scale recovery
+		bouncer.scaleX += (1 - bouncer.scaleX) * Math.min(1, dt * 14);
+		bouncer.scaleY += (1 - bouncer.scaleY) * Math.min(1, dt * 14);
+
+		const speedBoost = isFinalTen ? 1.6 : isFinalMinute ? 1.25 : 1;
+		bouncer.x += bouncer.vx * dt * speedBoost;
+		bouncer.y += bouncer.vy * dt * speedBoost;
+
+		let hitX = false;
+		let hitY = false;
+
+		if (bouncer.x <= 12) {
+			bouncer.x = 12;
+			bouncer.vx = Math.abs(bouncer.vx);
+			hitX = true;
+		} else if (bouncer.x + bouncer.size >= width - 12) {
+			bouncer.x = width - 12 - bouncer.size;
+			bouncer.vx = -Math.abs(bouncer.vx);
+			hitX = true;
+		}
+
+		if (bouncer.y <= 12) {
+			bouncer.y = 12;
+			bouncer.vy = Math.abs(bouncer.vy);
+			hitY = true;
+		} else if (bouncer.y + bouncer.size >= height - 12) {
+			bouncer.y = height - 12 - bouncer.size;
+			bouncer.vy = -Math.abs(bouncer.vy);
+			hitY = true;
+		}
+
+		// Emit subtle pixel crumb trail
+		bouncer.trailTimer -= dt;
+		if (bouncer.trailTimer <= 0 && particles.length < MAX_PARTICLES) {
+			bouncer.trailTimer = 0.075;
+			particles.push({
+				position: {
+					x: bouncer.x + bouncer.size / 2 + (Math.random() - 0.5) * 18,
+					y: bouncer.y + bouncer.size / 2 + (Math.random() - 0.5) * 18,
+					z: 0
+				},
+				velocity: {
+					x: -bouncer.vx * 0.12,
+					y: -bouncer.vy * 0.12,
+					z: 0
+				},
+				life: 0.55,
+				maxLife: 0.55,
+				color: BRAND_COLORS[bouncer.colorIdx % 4],
+				size: 5,
+				rotation: 0,
+				rotSpeed: 2,
+				is2D: true,
+				gravity: 0
+			});
+		}
+
+		if (hitX || hitY) {
+			bouncer.colorIdx = (bouncer.colorIdx + 1) % 4;
+			if (hitX) {
+				bouncer.scaleX = 0.72;
+				bouncer.scaleY = 1.28;
+			}
+			if (hitY) {
+				bouncer.scaleY = 0.72;
+				bouncer.scaleX = 1.28;
+			}
+
+			const cx = bouncer.x + bouncer.size / 2;
+			const cy = bouncer.y + bouncer.size / 2;
+
+			// Check distance to nearest corner for Corner Hit Jackpot or Near-Miss!
+			const distLeft = bouncer.x - 12;
+			const distRight = width - 12 - (bouncer.x + bouncer.size);
+			const distTop = bouncer.y - 12;
+			const distBottom = height - 12 - (bouncer.y + bouncer.size);
+			const minCornerDist = Math.max(
+				Math.min(distLeft, distRight),
+				Math.min(distTop, distBottom)
+			);
+
+			if ((hitX && hitY) || minCornerDist <= 18) {
+				// CORNER JACKPOT!!
+				cornerHits += 1;
+				sfx.playCornerJackpot();
+				shakeIntensity = 16;
+				detonateFirework2D(cx, cy, bouncer.colorIdx, true);
+				launchFirework(width * 0.35, height * 0.35, (bouncer.colorIdx + 1) % 4);
+				launchFirework(width * 0.65, height * 0.35, (bouncer.colorIdx + 2) % 4);
+				triggerToast(
+					`ROHOVÝ ZÁSAH! 🎯 (${cornerHits}×)`,
+					BRAND_COLORS[bouncer.colorIdx % 4],
+					4000
+				);
+			} else {
+				sfx.playBounce();
+				if (minCornerDist <= 46) {
+					triggerToast('TĚSNĚ VEDLE ROHU! 👀', BRAND_COLORS[bouncer.colorIdx % 4], 1500);
+				}
+				// Small wall-bounce pixel burst
+				for (let i = 0; i < 10; i++) {
+					if (particles.length >= MAX_PARTICLES) break;
+					const a = Math.random() * Math.PI * 2;
+					const sp = 50 + Math.random() * 110;
+					particles.push({
+						position: { x: cx, y: cy, z: 0 },
+						velocity: { x: Math.cos(a) * sp, y: Math.sin(a) * sp, z: 0 },
+						life: 0.65,
+						maxLife: 0.65,
+						color: BRAND_COLORS[bouncer.colorIdx % 4],
+						size: 5 + Math.random() * 3,
+						rotation: Math.random() * Math.PI,
+						rotSpeed: 6,
+						is2D: true,
+						gravity: 80
+					});
+				}
+			}
+		}
+	}
+
+	function updateWorld(dt: number) {
+		// Camera Z locked to wall-clock time so beat cubes hit exact second marks
+		const elapsedSec = (Date.now() - startTime) / 1000;
+		cameraPosition.z = elapsedSec * BASE_CAMERA_SPEED;
+
+		// Smooth camera XY parallax + gentle figure-8 float
+		const idleX = Math.sin(elapsedSec * 0.45) * 1.4;
+		const idleY = Math.cos(elapsedSec * 0.32) * 1.0;
+		cameraPosition.x += (camTargetXY.x + idleX - cameraPosition.x) * Math.min(1, dt * 4);
+		cameraPosition.y += (camTargetXY.y + idleY - cameraPosition.y) * Math.min(1, dt * 4);
+
+		parallaxUI = {
+			x: (cameraPosition.x - idleX) * 2.2,
+			y: (cameraPosition.y - idleY) * 2.2
+		};
+
+		// Decay beat pulse & screen shake
+		beatPulse = Math.max(0, beatPulse - dt * 3.4);
+		if (shakeIntensity > 0.05) {
+			shakeOffset = {
+				x: (Math.random() - 0.5) * 2 * shakeIntensity,
+				y: (Math.random() - 0.5) * 2 * shakeIntensity
+			};
+			shakeIntensity *= Math.pow(0.04, dt);
+		} else {
+			shakeIntensity = 0;
+			shakeOffset = { x: 0, y: 0 };
+		}
+
+		// Warp speed multiplier for ambient portals & spawn rate
+		speedMultiplier = isFinalTen
+			? 2.8
+			: isFinalMinute
+				? 1.85
+				: intensityMode === 'party'
+					? 1.25
+					: 1.0;
+
+		// Spawn ambient 3D cubes
+		const spawnChance =
+			intensityMode === 'chill' ? 0.18 : isFinalTen ? 0.65 : isFinalMinute ? 0.45 : 0.34;
+		if (Math.random() < spawnChance) {
+			addRandomCube();
+		}
+
+		// Update receding 3D portal frames
+		for (const frame of portalFrames) {
+			frame.rotation += dt * 0.08 * (frame.colorIdx % 2 === 0 ? 1 : -1);
+			if (frame.z <= cameraPosition.z + 2) {
+				let maxZ = cameraPosition.z;
+				for (const f of portalFrames) if (f.z > maxZ) maxZ = f.z;
+				frame.z = maxZ + 18;
+				frame.colorIdx = (frame.colorIdx + 1) % 4;
+			}
+		}
+
+		// Spawn & update 3D cubes
+		spawnBeatCubes();
+
+		const nextCubes: FallingCube[] = [];
+		for (const cube of fallingCubes) {
+			cube.orientation += cube.angularSpeed * dt * (cube.shape === 'beat' ? 1 : speedMultiplier * 0.75);
+			if (cube.shape !== 'beat') {
+				cube.position.x += cube.drift.x * dt;
+				cube.position.y += cube.drift.y * dt;
+				// Pull ambient cubes slightly faster during overdrive
+				if (speedMultiplier > 1.05) {
+					cube.position.z -= BASE_CAMERA_SPEED * (speedMultiplier - 1) * dt;
+				}
+			}
+
+			if (cube.shape === 'beat') {
+				if (cube.position.z <= cameraPosition.z + EXPLOSION_OFFSET) {
+					createBeatExplosion(cube.position, cube.color, cube.cluster);
+					continue;
+				}
+			} else if (cube.position.z <= cameraPosition.z + 0.8) {
+				continue;
+			}
+			nextCubes.push(cube);
+		}
+		fallingCubes = nextCubes;
+
+		// Update 3D & 2D particles
+		const nextParticles: Particle[] = [];
+		for (const p of particles) {
+			p.position.x += p.velocity.x * dt;
+			p.position.y += p.velocity.y * dt;
+			p.position.z += p.velocity.z * dt;
+			if (p.is2D && p.gravity) {
+				p.velocity.y += p.gravity * dt;
+				p.velocity.x *= Math.pow(0.45, dt);
+			}
+			p.rotation += p.rotSpeed * dt;
+			p.life -= dt * (p.is2D ? 1.15 : 1.45);
+			if (p.life > 0) nextParticles.push(p);
+		}
+		particles = nextParticles;
+
+		// Update shockwaves
+		const nextWaves: Shockwave[] = [];
+		for (const sw of shockwaves) {
+			sw.life -= dt * 1.45;
+			if (sw.life > 0) {
+				const t = 1 - sw.life / sw.maxLife;
+				const eased = 1 - Math.pow(1 - t, 3);
+				sw.radius = 16 + (sw.maxRadius - 16) * eased;
+				nextWaves.push(sw);
+			}
+		}
+		shockwaves = nextWaves;
+
+		// Update 2D firework rockets
+		const nextRockets: FireworkRocket[] = [];
+		for (const r of rockets) {
+			r.x += r.vx * dt;
+			r.y += r.vy * dt;
+			r.trailTimer -= dt;
+			if (r.trailTimer <= 0 && particles.length < MAX_PARTICLES) {
+				r.trailTimer = 0.025;
+				particles.push({
+					position: { x: r.x, y: r.y, z: 0 },
+					velocity: {
+						x: (Math.random() - 0.5) * 30,
+						y: 35 + Math.random() * 40,
+						z: 0
+					},
+					life: 0.45,
+					maxLife: 0.45,
+					color: BRAND_COLORS[r.colorIdx % 4],
+					size: 4.5,
+					rotation: 0,
+					rotSpeed: 4,
+					is2D: true,
+					gravity: 60
+				});
+			}
+			if (r.y <= r.targetY || r.vy >= 0) {
+				detonateFirework2D(r.x, r.y, r.colorIdx, phase === 'ended');
+			} else {
+				nextRockets.push(r);
+			}
+		}
+		rockets = nextRockets;
+
+		// Update Střela Hyper-Comets
+		const nextComets: Comet[] = [];
+		for (const c of comets) {
+			c.x += c.vx * dt;
+			c.y += c.vy * dt;
+			c.life -= dt;
+			c.emitTimer -= dt;
+			if (c.emitTimer <= 0) {
+				c.emitTimer = 0.016;
+				for (let k = 0; k < 2; k++) {
+					if (particles.length >= MAX_PARTICLES) break;
+					particles.push({
+						position: {
+							x: c.x + (Math.random() - 0.5) * 14,
+							y: c.y + (Math.random() - 0.5) * 14,
+							z: 0
+						},
+						velocity: {
+							x: -c.vx * 0.12 + (Math.random() - 0.5) * 90,
+							y: -c.vy * 0.12 + (Math.random() - 0.5) * 90,
+							z: 0
+						},
+						life: 0.75,
+						maxLife: 0.75,
+						color: BRAND_COLORS[(c.colorIdx + k) % 4],
+						size: 6 + Math.random() * 5,
+						rotation: Math.random() * Math.PI,
+						rotSpeed: (Math.random() - 0.5) * 10,
+						is2D: true,
+						gravity: 45
+					});
+				}
+			}
+			if (c.life > 0 && c.x > -140 && c.x < width + 140 && c.y > -140 && c.y < height + 140) {
+				nextComets.push(c);
+			}
+		}
+		comets = nextComets;
+
+		// Update Dopplerova Vlna waves
+		const nextDoppler: DopplerWave[] = [];
+		for (const dw of dopplerWaves) {
+			dw.progress += dt * 0.36;
+			if (dw.progress < 1.25) nextDoppler.push(dw);
+		}
+		dopplerWaves = nextDoppler;
+
+		// Periodic ambient spectacles (Comets & Doppler Waves & Ended Fireworks)
+		if (intensityMode !== 'chill') {
+			cometTimer -= dt * (intensityMode === 'party' ? 1.35 : 0.85);
+			if (cometTimer <= 0) {
+				cometTimer = isFinalMinute ? 4 + Math.random() * 4 : 9 + Math.random() * 7;
+				if (brandMode !== 'vlna' || Math.random() < 0.4) spawnComet();
+			}
+
+			dopplerTimer -= dt * (intensityMode === 'party' ? 1.25 : 0.8);
+			if (dopplerTimer <= 0) {
+				dopplerTimer = isFinalMinute ? 7 + Math.random() * 5 : 14 + Math.random() * 8;
+				if (brandMode !== 'strela' || Math.random() < 0.4) spawnDopplerWave();
+			}
+		}
+
+		// Continuous fireworks celebration after contest ends!
+		if (phase === 'ended') {
+			finaleFireworkTimer -= dt;
+			if (finaleFireworkTimer <= 0) {
+				finaleFireworkTimer = 0.55 + Math.random() * 0.65;
+				launchFirework(
+					width * (0.12 + Math.random() * 0.76),
+					height * (0.15 + Math.random() * 0.45)
+				);
+			}
+		}
+
+		mouseTrailCooldown = Math.max(0, mouseTrailCooldown - dt);
+		updateBouncer(dt);
+	}
+
+	function drawPixelTemplate(
+		c: CanvasRenderingContext2D,
+		grid: readonly (readonly number[])[],
+		blockSize: number,
+		baseColorIdx: number
+	) {
+		const rows = grid.length;
+		const cols = grid[0].length;
+		const totalW = cols * blockSize;
+		const totalH = rows * blockSize;
+		const gap = blockSize * 0.92;
+		const rx = Math.max(1.5, blockSize * 0.22);
+
+		for (let r = 0; r < rows; r++) {
+			for (let col = 0; col < cols; col++) {
+				const cell = grid[r][col];
+				if (!cell) continue;
+				c.fillStyle = BRAND_COLORS[(baseColorIdx + cell - 1) % 4];
+				c.beginPath();
+				c.roundRect(
+					-totalW / 2 + col * blockSize,
+					-totalH / 2 + r * blockSize,
+					gap,
+					gap,
+					rx
+				);
+				c.fill();
+			}
+		}
+	}
+
+	function renderScene() {
+		if (!ctx || width <= 0 || height <= 0) return;
+
+		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+		const targetW = Math.floor(width * dpr);
+		const targetH = Math.floor(height * dpr);
+		if (canvas.width !== targetW || canvas.height !== targetH) {
+			canvas.width = targetW;
+			canvas.height = targetH;
+		}
+
+		ctx.save();
+		ctx.scale(dpr, dpr);
+		ctx.translate(shakeOffset.x, shakeOffset.y);
+
+		const cx = width / 2;
+		const cy = height / 2;
+		const t = performance.now() / 1000;
+
+		// 1. Deep StřelaVlna Cosmic Background + Beat-Reactive Nebula Glow
+		const bgGrad = ctx.createRadialGradient(
+			cx - parallaxUI.x * 4,
+			cy - parallaxUI.y * 4,
+			20,
+			cx,
+			cy,
+			Math.max(width, height) * 0.8
+		);
+		bgGrad.addColorStop(0, '#120534');
+		bgGrad.addColorStop(0.5, '#070318');
+		bgGrad.addColorStop(1, '#03010a');
+		ctx.fillStyle = bgGrad;
+		ctx.fillRect(-30, -30, width + 60, height + 60);
+
+		// Drifting brand-blue & beat-accent aura clouds
+		ctx.save();
+		ctx.globalCompositeOperation = 'lighter';
+
+		const aura1 = ctx.createRadialGradient(
+			cx + Math.cos(t * 0.35) * width * 0.25,
+			cy + Math.sin(t * 0.28) * height * 0.2,
+			10,
+			cx + Math.cos(t * 0.35) * width * 0.25,
+			cy + Math.sin(t * 0.28) * height * 0.2,
+			Math.max(width, height) * 0.45
+		);
+		aura1.addColorStop(0, 'rgba(60, 0, 139, 0.26)'); // --color-blue
+		aura1.addColorStop(1, 'rgba(60, 0, 139, 0)');
+		ctx.fillStyle = aura1;
+		ctx.fillRect(0, 0, width, height);
+
+		const aura2 = ctx.createRadialGradient(
+			cx - Math.sin(t * 0.3) * width * 0.28,
+			cy + Math.cos(t * 0.22) * height * 0.22,
+			10,
+			cx - Math.sin(t * 0.3) * width * 0.28,
+			cy + Math.cos(t * 0.22) * height * 0.22,
+			Math.max(width, height) * 0.42
+		);
+		aura2.addColorStop(0, 'rgba(0, 63, 136, 0.24)'); // --color-lightblue
+		aura2.addColorStop(1, 'rgba(0, 63, 136, 0)');
+		ctx.fillStyle = aura2;
+		ctx.fillRect(0, 0, width, height);
+
+		// Center beat pulse glow
+		const pulseAlpha = 0.08 + beatPulse * (isFinalTen ? 0.24 : 0.14);
+		const beatGlow = ctx.createRadialGradient(
+			cx,
+			cy,
+			10,
+			cx,
+			cy,
+			Math.min(width, height) * (0.38 + beatPulse * 0.14)
+		);
+		beatGlow.addColorStop(0, activeBrandColor);
+		beatGlow.addColorStop(1, 'rgba(0,0,0,0)');
+		ctx.globalAlpha = Math.min(0.55, pulseAlpha);
+		ctx.fillStyle = beatGlow;
+		ctx.fillRect(0, 0, width, height);
+		ctx.restore();
+
+		// 2. Receding 3D StřelaVlna Portal Frames
+		const sortedPortals = [...portalFrames].sort((a, b) => b.z - a.z);
+		for (const frame of sortedPortals) {
+			const dz = frame.z - cameraPosition.z;
+			if (dz <= 1.5) continue;
+			const scale = FDIST / dz;
+			const fw = 36 * scale;
+			const fh = 21 * scale;
+			const fx = cx - cameraPosition.x * scale * 0.55;
+			const fy = cy - cameraPosition.y * scale * 0.55;
+			const fadeIn = Math.max(0, Math.min(1, (SPAWN_DIST + 15 - dz) / 35));
+			const fadeNear = Math.max(0, Math.min(1, (dz - 2) / 8));
+			const alpha = fadeIn * fadeNear * (0.16 + beatPulse * 0.12);
+			if (alpha <= 0.01) continue;
+
+			ctx.save();
+			ctx.translate(fx, fy);
+			ctx.rotate(frame.rotation);
+			ctx.globalAlpha = alpha;
+			ctx.strokeStyle = BRAND_COLORS[frame.colorIdx % 4];
+			ctx.lineWidth = Math.max(1, 1.8 * (35 / dz));
+			ctx.setLineDash([12, 10]);
+			ctx.beginPath();
+			ctx.roundRect(-fw / 2, -fh / 2, fw, fh, Math.max(6, fw * 0.04));
+			ctx.stroke();
+			ctx.setLineDash([]);
+
+			// 4 corner StřelaVlna pixel blocks on each portal frame
+			const cb = Math.max(3, Math.min(18, fw * 0.025));
+			const corners = [
+				[-fw / 2 - cb / 2, -fh / 2 - cb / 2],
+				[fw / 2 - cb / 2, -fh / 2 - cb / 2],
+				[fw / 2 - cb / 2, fh / 2 - cb / 2],
+				[-fw / 2 - cb / 2, fh / 2 - cb / 2]
+			];
+			for (let i = 0; i < 4; i++) {
+				ctx.fillStyle = BRAND_COLORS[(frame.colorIdx + i) % 4];
+				ctx.beginPath();
+				ctx.roundRect(corners[i][0], corners[i][1], cb, cb, cb * 0.25);
+				ctx.fill();
+			}
+			ctx.restore();
+		}
+
+		// 3. Dopplerova Vlna Sweeping Pixel-Wave Events
+		for (const dw of dopplerWaves) {
+			const cols = Math.min(44, Math.max(24, Math.floor(width / 36)));
+			const stepX = width / cols;
+			const headX = dw.direction === 1 ? dw.progress * width : (1 - dw.progress) * width;
+			const fade =
+				dw.progress < 0.15
+					? dw.progress / 0.15
+					: dw.progress > 0.95
+						? Math.max(0, 1 - (dw.progress - 0.95) / 0.3)
+						: 1;
+
+			ctx.save();
+			for (let i = 0; i <= cols; i++) {
+				const px = i * stepX;
+				const rel = (px - headX) * dw.direction;
+				const dist = Math.abs(rel);
+				const envelope = Math.exp(-dist / (width * 0.28));
+				if (envelope < 0.08) continue;
+
+				// Doppler shift: higher frequency ahead of wave front, stretched behind!
+				const wavelength = rel > 0 ? 38 : 78;
+				const wy =
+					cy +
+					Math.sin(rel / wavelength - t * 7) * dw.amplitude * envelope +
+					Math.cos(i * 0.35) * 14;
+				const bSize = (8 + envelope * 11) * fade;
+				if (bSize < 2) continue;
+
+				const col = BRAND_COLORS[(dw.colorOffset + i) % 4];
+				ctx.globalAlpha = Math.min(0.75, envelope * fade * 0.72);
+				ctx.fillStyle = col;
+				ctx.beginPath();
+				ctx.roundRect(px - bSize / 2, wy - bSize / 2, bSize, bSize, bSize * 0.24);
+				ctx.fill();
+			}
+			ctx.restore();
+		}
+
+		// 4. 3D Flying Pixel-Blocks, Clumps & Beat Cubes (Sorted Back-to-Front!)
+		const sortedCubes = [...fallingCubes].sort((a, b) => b.position.z - a.position.z);
+		for (const cube of sortedCubes) {
+			const dz = cube.position.z - cameraPosition.z;
+			if (dz <= 0.4) continue;
+
+			const dx = cube.position.x - cameraPosition.x;
+			const dy = cube.position.y - cameraPosition.y;
+			const proj = FDIST / dz;
+			const x = cx + dx * proj;
+			const y = cy + dy * proj;
+
+			const opacity =
+				cube.shape === 'beat'
+					? Math.max(0, Math.min(1, (SPAWN_DIST - dz) / 10))
+					: Math.max(0, Math.min(1, (SPAWN_DIST - dz) / 22));
+			if (opacity <= 0.01) continue;
+
+			const size = proj * BASE_SIZE * cube.scale;
+			if (x < -size * 4 || x > width + size * 4 || y < -size * 4 || y > height + size * 4) {
+				continue;
+			}
+
+			const mainColor = BRAND_COLORS[cube.color % 4];
+
+			// 3D volumetric ghost-block motion streak behind single & beat blocks
+			if ((cube.shape === 'single' || cube.shape === 'beat') && size > 6) {
+				const ghosts = cube.shape === 'beat' ? 4 : 3;
+				for (let g = ghosts; g >= 1; g--) {
+					const gDz = dz + g * (cube.shape === 'beat' ? 1.8 : 2.2 * speedMultiplier);
+					const gProj = FDIST / gDz;
+					const gx = cx + dx * gProj;
+					const gy = cy + dy * gProj;
+					const gSize = gProj * BASE_SIZE * cube.scale * 0.92;
+					ctx.save();
+					ctx.globalAlpha = opacity * (0.14 / g);
+					ctx.fillStyle = mainColor;
+					ctx.translate(gx, gy);
+					ctx.rotate(((cube.orientation - g * 8) * Math.PI) / 180);
+					ctx.beginPath();
+					ctx.roundRect(-gSize / 2, -gSize / 2, gSize, gSize, Math.max(2, gSize * 0.2));
+					ctx.fill();
+					ctx.restore();
+				}
+			}
+
+			ctx.save();
+			ctx.globalAlpha = opacity;
+			ctx.translate(x, y);
+			ctx.rotate((cube.orientation * Math.PI) / 180);
+
+			if (cube.shape === 'beat') {
+				// Hero Beat Block (or 4-color clumped core in final minute!)
+				ctx.save();
+				ctx.globalCompositeOperation = 'lighter';
+				ctx.globalAlpha = opacity * 0.35;
+				ctx.fillStyle = mainColor;
+				const halo = size * 1.45;
+				ctx.beginPath();
+				ctx.roundRect(-halo / 2, -halo / 2, halo, halo, Math.max(4, halo * 0.24));
+				ctx.fill();
+				ctx.restore();
+
+				if (cube.cluster) {
+					const sub = size * 0.52;
+					const offs = [
+						[-sub * 0.56, -sub * 0.56],
+						[sub * 0.56, -sub * 0.56],
+						[sub * 0.56, sub * 0.56],
+						[-sub * 0.56, sub * 0.56]
+					];
+					for (let k = 0; k < 4; k++) {
+						ctx.fillStyle = BRAND_COLORS[(cube.color + k) % 4];
+						ctx.beginPath();
+						ctx.roundRect(
+							offs[k][0] - sub / 2,
+							offs[k][1] - sub / 2,
+							sub * 0.92,
+							sub * 0.92,
+							Math.max(2, sub * 0.22)
+						);
+						ctx.fill();
+					}
+				} else {
+					const rx = Math.max(3, size * 0.2);
+					ctx.fillStyle = mainColor;
+					ctx.beginPath();
+					ctx.roundRect(-size / 2, -size / 2, size, size, rx);
+					ctx.fill();
+
+					// Crisp inner neon highlight
+					ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+					ctx.lineWidth = Math.max(1.5, size * 0.06);
+					ctx.beginPath();
+					ctx.roundRect(-size * 0.36, -size * 0.36, size * 0.72, size * 0.72, rx * 0.7);
+					ctx.stroke();
+				}
+			} else if (cube.shape === 'single') {
+				const rx = Math.max(2, size * 0.2);
+				ctx.fillStyle = mainColor;
+				ctx.beginPath();
+				ctx.roundRect(-size / 2, -size / 2, size, size, rx);
+				ctx.fill();
+
+				if (size > 12) {
+					ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+					ctx.beginPath();
+					ctx.roundRect(-size * 0.34, -size * 0.34, size * 0.32, size * 0.32, rx * 0.5);
+					ctx.fill();
+				}
+			} else if (cube.shape === 'clump') {
+				drawPixelTemplate(ctx, PIXEL_TEMPLATES.clump, size * 0.45, cube.color);
+			} else if (cube.shape === 'question') {
+				drawPixelTemplate(ctx, PIXEL_TEMPLATES.question, size * 0.28, cube.color);
+			} else if (cube.shape === 'strela') {
+				drawPixelTemplate(ctx, PIXEL_TEMPLATES.strela, size * 0.34, cube.color);
+			} else if (cube.shape === 'vlna') {
+				drawPixelTemplate(ctx, PIXEL_TEMPLATES.vlna, size * 0.3, cube.color);
+			} else if (cube.shape === 'symbol' && cube.symbol) {
+				ctx.font = `700 ${Math.max(10, size * 1.15)}px Fredoka, sans-serif`;
+				ctx.textAlign = 'center';
+				ctx.textBaseline = 'middle';
+				ctx.fillStyle = mainColor;
+				ctx.fillText(cube.symbol, 0, 0);
+			}
+
+			ctx.restore();
+		}
+
+		// 5. Shockwaves, Particles & Comets (Additive Neon Glow!)
+		ctx.save();
+		ctx.globalCompositeOperation = 'lighter';
+
+		for (const sw of shockwaves) {
+			ctx.save();
+			ctx.globalAlpha = Math.max(0, (sw.life / sw.maxLife) * 0.7);
+			ctx.strokeStyle = sw.color;
+			ctx.lineWidth = sw.lineWidth * (sw.life / sw.maxLife + 0.3);
+			if (sw.dashed) ctx.setLineDash([14, 10]);
+			ctx.translate(sw.x, sw.y);
+			ctx.beginPath();
+			if (sw.roundedSquare) {
+				const s = sw.radius * 1.75;
+				ctx.roundRect(-s / 2, -s / 2, s, s, Math.max(12, s * 0.22));
+			} else {
+				ctx.arc(0, 0, sw.radius, 0, Math.PI * 2);
+			}
+			ctx.stroke();
+			ctx.restore();
+		}
+
+		for (const p of particles) {
+			let px = 0;
+			let py = 0;
+			let pSize = 0;
+
+			if (p.is2D) {
+				px = p.position.x;
+				py = p.position.y;
+				pSize = p.size * (0.4 + 0.6 * (p.life / p.maxLife));
+			} else {
+				const dz = p.position.z - cameraPosition.z;
+				if (dz < 0.25) continue;
+				const proj = FDIST / dz;
+				px = cx + (p.position.x - cameraPosition.x) * proj;
+				py = cy + (p.position.y - cameraPosition.y) * proj;
+				pSize = proj * BASE_SIZE * p.size;
+			}
+
+			if (pSize < 0.8 || px < -60 || px > width + 60 || py < -60 || py > height + 60) continue;
+
+			const alpha = Math.max(0, p.life / p.maxLife);
+			ctx.save();
+			ctx.translate(px, py);
+			ctx.rotate(p.rotation);
+			ctx.globalAlpha = alpha * 0.92;
+			ctx.fillStyle = p.color;
+			const s = Math.min(48, pSize * 1.6);
+			ctx.beginPath();
+			ctx.roundRect(-s / 2, -s / 2, s, s, Math.max(1.5, s * 0.24));
+			ctx.fill();
+
+			// Bright hot center on larger sparks
+			if (s > 7) {
+				ctx.fillStyle = '#ffffff';
+				ctx.globalAlpha = alpha * 0.55;
+				const core = s * 0.42;
+				ctx.beginPath();
+				ctx.roundRect(-core / 2, -core / 2, core, core, Math.max(1, core * 0.2));
+				ctx.fill();
+			}
+			ctx.restore();
+		}
+
+		// Render Střela Comet Heads
+		for (const c of comets) {
+			const angle = Math.atan2(c.vy, c.vx);
+			ctx.save();
+			ctx.translate(c.x, c.y);
+			ctx.rotate(angle);
+			drawPixelTemplate(ctx, PIXEL_TEMPLATES.strela, 8.5, c.colorIdx);
+			ctx.restore();
+		}
+
+		// Render Firework Rocket Heads
+		for (const r of rockets) {
+			ctx.save();
+			ctx.fillStyle = '#ffffff';
+			ctx.translate(r.x, r.y);
+			ctx.beginPath();
+			ctx.roundRect(-4, -4, 8, 8, 2);
+			ctx.fill();
+			ctx.restore();
+		}
+
+		ctx.restore(); // end lighter blend
+
+		// 6. Bouncing StřelaVlna Mystery [?] Block (DVD Corner-Bounce!)
+		if (bouncerEnabled && bouncer.initialized) {
+			const bx = bouncer.x + bouncer.size / 2;
+			const by = bouncer.y + bouncer.size / 2;
+			const col = BRAND_COLORS[bouncer.colorIdx % 4];
+			const s = bouncer.size;
+
+			ctx.save();
+			ctx.translate(bx, by);
+			ctx.scale(bouncer.scaleX, bouncer.scaleY);
+
+			// Translucent tinted glass tile
+			ctx.fillStyle = 'rgba(12, 6, 32, 0.72)';
+			ctx.beginPath();
+			ctx.roundRect(-s / 2, -s / 2, s, s, 12);
+			ctx.fill();
+
+			// Signature StřelaVlna dashed border
+			ctx.strokeStyle = col;
+			ctx.lineWidth = 3;
+			ctx.setLineDash([8, 6]);
+			ctx.beginPath();
+			ctx.roundRect(-s / 2, -s / 2, s, s, 12);
+			ctx.stroke();
+			ctx.setLineDash([]);
+
+			// 4 mini corner blocks
+			const mc = 7;
+			const offs = [
+				[-s / 2 - 2, -s / 2 - 2],
+				[s / 2 - mc + 2, -s / 2 - 2],
+				[s / 2 - mc + 2, s / 2 - mc + 2],
+				[-s / 2 - 2, s / 2 - mc + 2]
+			];
+			for (let i = 0; i < 4; i++) {
+				ctx.fillStyle = BRAND_COLORS[(bouncer.colorIdx + i) % 4];
+				ctx.beginPath();
+				ctx.roundRect(offs[i][0], offs[i][1], mc, mc, 2);
+				ctx.fill();
+			}
+
+			// Pixel question mark inside
+			drawPixelTemplate(ctx, PIXEL_TEMPLATES.question, 6.2, bouncer.colorIdx);
+
+			ctx.restore();
+		}
+
+		// 7. Final 10s Edge Vignette Pulse
+		if (isFinalMinute) {
+			const vigAlpha = isFinalTen ? 0.22 * beatPulse : 0.09 * beatPulse;
+			if (vigAlpha > 0.01) {
+				ctx.save();
+				ctx.strokeStyle = activeBrandColor;
+				ctx.globalAlpha = vigAlpha;
+				ctx.lineWidth = isFinalTen ? 26 : 14;
+				ctx.strokeRect(0, 0, width, height);
+				ctx.restore();
+			}
+		}
+
+		ctx.restore();
+	}
+
+	let lastFrameTime = 0;
+	function animationFrame(nowMs: number) {
+		animationFrameId = requestAnimationFrame(animationFrame);
+
+		const nowSec = nowMs / 1000;
+		if (lastFrameTime === 0) lastFrameTime = nowSec;
+		let dt = nowSec - lastFrameTime;
+		lastFrameTime = nowSec;
+		if (dt > 0.1) dt = 0.1;
+
+		syncClock(false);
+		updateWorld(dt);
+		renderScene();
+	}
+
+	function handleMouseMove(e: MouseEvent) {
+		if (width <= 0 || height <= 0) return;
+		const nx = (e.clientX / width - 0.5) * 2;
+		const ny = (e.clientY / height - 0.5) * 2;
+		camTargetXY = { x: nx * 5.5, y: ny * 3.8 };
+
+		// Spawn subtle sparkling pixel wake on brisk cursor movement
+		if (lastMousePos && mouseTrailCooldown <= 0 && particles.length < MAX_PARTICLES) {
+			const dist = Math.hypot(e.clientX - lastMousePos.x, e.clientY - lastMousePos.y);
+			if (dist > 14) {
+				mouseTrailCooldown = 0.022;
+				particles.push({
+					position: { x: e.clientX, y: e.clientY, z: 0 },
+					velocity: {
+						x: (Math.random() - 0.5) * 60,
+						y: (Math.random() - 0.5) * 60 - 20,
+						z: 0
+					},
+					life: 0.55,
+					maxLife: 0.55,
+					color: BRAND_COLORS[Math.floor(Math.random() * 4)],
+					size: 5 + Math.random() * 3.5,
+					rotation: Math.random() * Math.PI,
+					rotSpeed: 6,
+					is2D: true,
+					gravity: 40
+				});
+			}
+		}
+		lastMousePos = { x: e.clientX, y: e.clientY };
+	}
+
+	function handleBackgroundClick(e: MouseEvent) {
+		// Clicking empty space launches an interactive firework right to the cursor!
+		launchFirework(e.clientX, e.clientY);
+	}
+
+	function toggleFullscreen() {
+		if (typeof document === 'undefined') return;
+		if (!document.fullscreenElement) {
+			document.documentElement.requestFullscreen?.().catch(() => {});
+		} else {
+			document.exitFullscreen?.().catch(() => {});
+		}
+	}
+
+	function handleKeyDown(e: KeyboardEvent) {
+		const target = e.target as HTMLElement | null;
+		if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+			if (e.key === 'Escape') showSettings = false;
+			return;
+		}
+
+		if (e.key === 's' || e.key === 'S') {
+			showSettings = !showSettings;
+		} else if (e.key === 'Escape') {
+			showSettings = false;
+		} else if (e.key === ' ' || e.key === 'k' || e.key === 'K') {
+			e.preventDefault();
+			launchFirework(
+				width * (0.2 + Math.random() * 0.6),
+				height * (0.18 + Math.random() * 0.42)
+			);
+		} else if (e.key === 'c' || e.key === 'C') {
+			spawnComet();
+		} else if (e.key === 'w' || e.key === 'W') {
+			spawnDopplerWave();
+		} else if (e.key === 'b' || e.key === 'B') {
+			bouncerEnabled = !bouncerEnabled;
+		} else if (e.key === 'm' || e.key === 'M') {
+			soundEnabled = !soundEnabled;
+		} else if (e.key === 'f' || e.key === 'F') {
+			toggleFullscreen();
+		}
+	}
+
+	// Quick Preset Helpers for Organizers
+	function applyQuickDemo(seconds: number) {
+		const now = new Date();
+		startDateVal = formatDateForInput(new Date(now.getTime() - 60 * 1000));
+		endDateVal = formatDateForInput(new Date(now.getTime() + seconds * 1000));
+		prevPhase = 'running';
+		syncClock(false);
+	}
+
+	function shiftEndMinutes(deltaMinutes: number) {
+		const currentEnd = new Date(endDateVal);
+		endDateVal = formatDateForInput(new Date(currentEnd.getTime() + deltaMinutes * 60 * 1000));
+		syncClock(false);
+	}
+
+	function resetOneHour() {
+		const now = new Date();
+		startDateVal = formatDateForInput(now);
+		endDateVal = formatDateForInput(new Date(now.getTime() + 60 * 60 * 1000));
+		syncClock(false);
+	}
 </script>
 
-<main bind:clientWidth={width} bind:clientHeight={height} onmousemove={(e) => {
-    xOftsetTarget = (e.clientX - width) / 5;
-}}>
-    <div class="title" onclick={() => {showDatePicker = !showDatePicker}}>
-        <h1 class:blinking={blinking} style="font-size: {fontSizeVal}px;">{timeLeft}</h1>
-        <!-- {#if type == "before"}
-            <h1>Vyčkejte na začátek soutěže</h1>
-        {:else if type == "waiting-for-results"}
-            <h1>Právě vyhodnocujeme výsledky</h1>
-        {:else}
-            <h1>{$currentState.teamName}</h1>
-        {/if} -->
-        {#if showDatePicker}
-            <div class="inputs" onclick={(e) => e.stopPropagation()}>
-                <label>
-                    Start:
-                    <input type="datetime-local" bind:value={startDateVal}>
-                </label>
-                <label>
-                    End:
-                    <input type="datetime-local" bind:value={endDateVal}>
-                </label>
-                <label>
-                    FontSize:
-                    <input type="number" bind:value={fontSizeVal}>
-                </label>
-            </div>
-        {/if}
-    </div>
-    <!-- {#if type=="results"}
-        <div class="results">
-            <div class="stats">
-                <div class="rank property-wrapper">
-                    <h2 class="value">{$currentState.rank}.</h2>
-                    <p class="name">Umístění</p>
-                </div>
-                <div class="money property-wrapper">
-                    <h2 class="value">{$currentState.money}</h2>
-                    <p class="name">Body</p>
-                </div>
-            </div>
-            {#if $currentState.rank > 15}
-                <h2 class="message">Pokud jste se umístili v top 15, dostanete potvrzující email s dalšími instrukcemi o postupu do finálového kola</h2>
-            {:else}
-                <h2 class="message">Vypadá to, že jste se umístili v top 15! Očekávejte tedy potvrzující email s dalšími instrukcemi o postupu do finálového kola</h2>
-            {/if}
-        </div>
-    {/if} -->
-    <div class="credits">
-        <!-- <img src={skrat} alt="credits to skrat team" onmouseenter={() => { creditsHovered = true; }} onmouseleave={() => { creditsHovered = false; }}> -->
-        <div class="content" class:hovered={creditsHovered}>
-            <h3 class="title">Credits:</h3>
-            <p style="transition-delay: 0.05s"><span class="bold">Ondřej Urban:</span> frontend developer, designer</p>
-            <p style="transition-delay: 0.10s"><span class="bold">Rostislav Kozlík:</span> backend developer</p>
-            <p style="transition-delay: 0.15s"><span class="bold">Šimon Vecka:</span> on-site round hardware engineer, photographer</p>
-            <p style="transition-delay: 0.20s"><span class="bold">Tomáš Jodl:</span> on-site round hardware engineer, photographer</p>
-        </div>
-    </div>
-    <canvas bind:this={canvas} width={width} height={height}></canvas>
+<svelte:window onkeydown={handleKeyDown} />
+
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<main
+	bind:clientWidth={width}
+	bind:clientHeight={height}
+	onmousemove={handleMouseMove}
+	onclick={handleBackgroundClick}
+	style="--active-accent: {activeBrandColor}; --beat-scale: {1 + beatPulse * (isFinalTen ? 0.055 : 0.022)}; --px-x: {parallaxUI.x}px; --px-y: {parallaxUI.y}px;"
+>
+	<canvas bind:this={canvas}></canvas>
+
+	<!-- Stealth Top-Right Presenter Controls Toggle -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="top-controls" onclick={(e) => e.stopPropagation()}>
+		{#if cornerHits > 0 && bouncerEnabled}
+			<div class="corner-counter" title="Počet zásahů rohu skákací kostkou">
+				🎯 {cornerHits}
+			</div>
+		{/if}
+		<button
+			class="icon-btn"
+			class:active={soundEnabled}
+			onclick={() => (soundEnabled = !soundEnabled)}
+			title="Zvukové efekty (M)"
+		>
+			{soundEnabled ? '🔊' : '🔇'}
+		</button>
+		<button class="icon-btn" onclick={toggleFullscreen} title="Celá obrazovka (F)">
+			⛶
+		</button>
+		<button
+			class="icon-btn"
+			class:active={showSettings}
+			onclick={() => (showSettings = !showSettings)}
+			title="Nastavení odpočtu (S)"
+		>
+			⚙
+		</button>
+	</div>
+
+	<!-- Giant Expanding Ghost Number during Final 10 Seconds -->
+	{#if ghostNumber}
+		{#key ghostNumber.key}
+			<div class="ghost-number" style="color: {activeBrandColor};">
+				{ghostNumber.text}
+			</div>
+		{/key}
+	{/if}
+
+	<!-- Celebratory Event Toast Banner -->
+	{#if bannerToast}
+		{#key bannerToast.key}
+			<div class="event-toast" style="--toast-color: {bannerToast.color};">
+				<span class="toast-dot"></span>
+				{bannerToast.text}
+				<span class="toast-dot"></span>
+			</div>
+		{/key}
+	{/if}
+
+	<!-- Centerpiece StřelaVlna Countdown Stage -->
+	<div class="stage">
+		{#if brandMode !== 'minimal'}
+			<div class="brand-header">
+				{#if brandMode === 'strela' || brandMode === 'both'}
+					<!-- Filled Pražská střela emblem from StřelaVlna logo -->
+					<svg class="brand-emblem strela-emblem" viewBox="0 0 199 55" fill="none">
+						<path
+							d="M68.7455 0H39.8C37.8017 0 36.1818 1.6416 36.1818 3.6667V14.6667C36.1818 16.6917 37.8017 18.3333 39.8 18.3333H68.7455C70.7437 18.3333 72.3636 16.6917 72.3636 14.6667V3.6667C72.3636 1.6416 70.7437 0 68.7455 0Z"
+							fill="#EBAD00"
+						/>
+						<path
+							d="M50.6545 36.6667H3.61818C1.61992 36.6667 0 38.3083 0 40.3334V51.3334C0 53.3584 1.61992 55 3.61818 55H50.6545C52.6528 55 54.2727 53.3584 54.2727 51.3334V40.3334C54.2727 38.3083 52.6528 36.6667 50.6545 36.6667Z"
+							fill="#EB6E00"
+						/>
+						<path
+							d="M180.909 0C190.901 0 199 8.2081 199 18.3333V36.6667C199 46.7918 190.901 55 180.909 55H94.0763C92.078 55 90.4545 53.3548 90.4545 51.3297V3.6702C90.4545 1.6452 92.078 0 94.0763 0H180.909ZM170.945 9.1667V45.8333H179.99C184.987 45.8333 189.036 41.7292 189.036 36.6667V18.3333C189.036 13.2707 184.987 9.1667 179.99 9.1667H170.945Z"
+							fill="white"
+						/>
+					</svg>
+				{/if}
+
+				<span class="brand-name">{headerTitle}</span>
+
+				{#if brandMode === 'vlna' || brandMode === 'both'}
+					<!-- Filled Dopplerova vlna pixel-wave emblem from StřelaVlna logo -->
+					<svg class="brand-emblem vlna-emblem" viewBox="558 0 244 112" fill="none">
+						<path
+							d="M642.286 0C644.737 0 646.727 2.01014 646.727 4.48437V17.9156C646.727 20.0844 648.253 21.8989 650.28 22.3125L651.168 22.4H664.468C666.918 22.4 668.909 24.4102 668.909 26.8845V40.3155C668.909 42.7898 670.9 44.8 673.35 44.8H686.65C689.1 44.8 691.091 46.8102 691.091 49.2845V62.7155C691.091 64.8843 692.617 66.6989 694.644 67.1124L695.532 67.2H708.832C711.282 67.2 713.273 69.2102 713.273 71.6845V85.1155C713.273 87.2843 714.798 89.0989 716.825 89.5124L717.714 89.6H753.196C755.646 89.6 757.636 87.5898 757.636 85.1155V71.6845C757.636 69.2102 759.627 67.2 762.077 67.2H775.377C777.828 67.2 779.818 65.1898 779.818 62.7155V49.2845C779.818 46.8102 781.808 44.8 784.259 44.8H797.559C800.01 44.8 802 46.8102 802 49.2845V62.7155C802 65.1898 800.01 67.2 797.559 67.2H784.259C781.808 67.2 779.818 69.2102 779.818 71.6845V85.1155C779.818 87.5898 777.828 89.6 775.377 89.6H762.077C759.627 89.6 757.636 91.6102 757.636 94.0845V107.516C757.636 109.99 755.646 112 753.196 112H717.714C717.411 112 717.111 111.971 716.825 111.912C714.798 111.499 713.273 109.684 713.273 107.516V94.0845C713.273 91.6102 711.282 89.6 708.832 89.6H695.532C693.082 89.6 691.091 87.5898 691.091 85.1155V71.6845C691.091 69.2102 689.1 67.2 686.65 67.2H673.35C670.9 67.2 668.909 65.1898 668.909 62.7155V49.2845C668.909 46.8102 666.918 44.8 664.468 44.8H651.168C648.718 44.8 646.727 42.7898 646.727 40.3155V26.8845C646.727 24.4102 644.737 22.4 642.286 22.4H606.804C604.354 22.4 602.364 24.4102 602.364 26.8845V40.3155C602.364 42.7898 600.373 44.8 597.923 44.8H584.623C582.172 44.8 580.182 46.8102 580.182 49.2845V62.7155C580.182 65.1898 578.191 67.2 575.741 67.2H562.441C559.991 67.2 558 65.1898 558 62.7155V49.2845C558 46.8102 559.991 44.8 562.441 44.8H575.741C578.191 44.8 580.182 42.7898 580.182 40.3155V26.8845C580.182 24.4102 582.172 22.4 584.623 22.4H597.923C600.373 22.4 602.364 20.3899 602.364 17.9156V4.48437C602.364 2.01014 604.354 0 606.804 0H642.286Z"
+							fill="#EB0072"
+						/>
+					</svg>
+				{/if}
+			</div>
+		{/if}
+
+		<!-- Phase Pill Badge with Orbiting Corner Blocks -->
+		<div
+			class="phase-pill"
+			class:urgent={isFinalMinute}
+			class:overdrive={isFinalTen}
+			class:ended={phase === 'ended'}
+		>
+			<span class="mini-block b-purple"></span>
+			<span class="mini-block b-pink"></span>
+			<span class="phase-text">{phaseSubtitle}</span>
+			<span class="mini-block b-orange"></span>
+			<span class="mini-block b-yellow"></span>
+		</div>
+
+		<!-- Main Countdown Card (Click to toggle settings, preserving original workflow!) -->
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="clock-frame"
+			class:urgent={isFinalMinute}
+			class:overdrive={isFinalTen}
+			class:ended={phase === 'ended'}
+			onclick={(e) => {
+				e.stopPropagation();
+				showSettings = !showSettings;
+			}}
+			title="Kliknutím otevřete nastavení času"
+		>
+			<!-- Signature StřelaVlna 4 animated corner pixel blocks -->
+			<span class="corner-cube c1"></span>
+			<span class="corner-cube c2"></span>
+			<span class="corner-cube c3"></span>
+			<span class="corner-cube c4"></span>
+
+			<div class="clock-digits" style="font-size: {fontSizeVal}px;">
+				<!-- Hours -->
+				<div class="time-group">
+					{#each hoursStr.split('') as ch, idx}
+						<span class="digit-slot">
+							{#key digitPopKeys[idx] ?? 0}
+								<span class="digit-char">{ch}</span>
+							{/key}
+						</span>
+					{/each}
+				</div>
+
+				<!-- Pixel-Block Colon 1 -->
+				<div class="pixel-colon" style="--colon-size: {Math.max(10, fontSizeVal * 0.14)}px;">
+					<span class="colon-dot" style="background-color: {BRAND_COLORS[beatColorIdx % 4]};"></span>
+					<span
+						class="colon-dot"
+						style="background-color: {BRAND_COLORS[(beatColorIdx + 1) % 4]};"
+					></span>
+				</div>
+
+				<!-- Minutes -->
+				<div class="time-group">
+					{#each minutesStr.split('') as ch, idx}
+						<span class="digit-slot">
+							{#key digitPopKeys[hoursStr.length + idx] ?? 0}
+								<span class="digit-char">{ch}</span>
+							{/key}
+						</span>
+					{/each}
+				</div>
+
+				<!-- Pixel-Block Colon 2 -->
+				<div class="pixel-colon" style="--colon-size: {Math.max(10, fontSizeVal * 0.14)}px;">
+					<span
+						class="colon-dot"
+						style="background-color: {BRAND_COLORS[(beatColorIdx + 2) % 4]};"
+					></span>
+					<span
+						class="colon-dot"
+						style="background-color: {BRAND_COLORS[(beatColorIdx + 3) % 4]};"
+					></span>
+				</div>
+
+				<!-- Seconds -->
+				<div class="time-group seconds-group">
+					{#each secondsStr.split('') as ch, idx}
+						<span class="digit-slot">
+							{#key digitPopKeys[hoursStr.length + 2 + idx] ?? 0}
+								<span class="digit-char">{ch}</span>
+							{/key}
+						</span>
+					{/each}
+				</div>
+			</div>
+		</div>
+
+		<!-- Segmented StřelaVlna Pixel-Block Progress Bar -->
+		{#if showProgressBar}
+			<div class="pixel-progress" aria-hidden="true">
+				{#each Array(PROGRESS_SEGMENTS) as _, i}
+					{@const segColor = BRAND_COLORS[i % 4]}
+					{@const isFilled = i < filledSegments}
+					{@const isLeading = i === filledSegments - 1 && phase !== 'ended'}
+					<span
+						class="prog-block"
+						class:filled={isFilled}
+						class:leading={isLeading}
+						style="--seg-color: {segColor};"
+					></span>
+				{/each}
+			</div>
+		{/if}
+
+		<!-- Glassmorphic Settings & Live Show Controls Panel -->
+		{#if showSettings}
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<div class="settings-panel" onclick={(e) => e.stopPropagation()}>
+				<div class="settings-header">
+					<h4>Nastavení odpočtu & efektů</h4>
+					<button class="close-btn" onclick={() => (showSettings = false)}>✕</button>
+				</div>
+
+				<div class="settings-grid">
+					<label>
+						Začátek (Start):
+						<input type="datetime-local" bind:value={startDateVal} />
+					</label>
+					<label>
+						Konec (End):
+						<input type="datetime-local" bind:value={endDateVal} />
+					</label>
+					<label>
+						Velikost písma ({fontSizeVal}px):
+						<div class="range-row">
+							<input type="range" min="48" max="240" bind:value={fontSizeVal} />
+							<input class="num-input" type="number" min="36" max="320" bind:value={fontSizeVal} />
+						</div>
+					</label>
+				</div>
+
+				<div class="settings-grid">
+					<label>
+						Soutěž / Hlavička:
+						<select bind:value={brandMode}>
+							<option value="both">Pražská střela + Dopplerova vlna</option>
+							<option value="strela">Pražská střela</option>
+							<option value="vlna">Dopplerova vlna</option>
+							<option value="minimal">Skrýt hlavičku</option>
+						</select>
+					</label>
+					<label>
+						Intenzita efektů:
+						<select bind:value={intensityMode}>
+							<option value="party">MEGA PÁRTY 🎉 (pro děti)</option>
+							<option value="normal">Normální ⚡</option>
+							<option value="chill">Klidnější ✨</option>
+						</select>
+					</label>
+					<label>
+						Vlastní podnadpis (volitelné):
+						<input
+							type="text"
+							placeholder="např. Připravte si tužky!"
+							bind:value={customLabel}
+						/>
+					</label>
+				</div>
+
+				<div class="toggles-row">
+					<label class="checkbox-pill">
+						<input type="checkbox" bind:checked={bouncerEnabled} />
+						<span>Skákací [?] kostka (B)</span>
+					</label>
+					<label class="checkbox-pill">
+						<input type="checkbox" bind:checked={showProgressBar} />
+						<span>Pixelový progres bar</span>
+					</label>
+					<label class="checkbox-pill">
+						<input type="checkbox" bind:checked={soundEnabled} />
+						<span>Zvukové efekty (M)</span>
+					</label>
+				</div>
+
+				<div class="actions-bar">
+					<div class="action-group">
+						<span class="group-label">Rychlý čas:</span>
+						<button onclick={() => applyQuickDemo(15)}>Demo 15s 🔥</button>
+						<button onclick={() => applyQuickDemo(65)}>Demo 65s</button>
+						<button onclick={() => shiftEndMinutes(-1)}>-1 min</button>
+						<button onclick={() => shiftEndMinutes(1)}>+1 min</button>
+						<button onclick={() => shiftEndMinutes(5)}>+5 min</button>
+						<button onclick={resetOneHour}>Reset 1h</button>
+					</div>
+					<div class="action-group">
+						<span class="group-label">Spustit efekt:</span>
+						<button
+							class="fx-btn"
+							onclick={() =>
+								launchFirework(
+									width * (0.25 + Math.random() * 0.5),
+									height * (0.2 + Math.random() * 0.35)
+								)}
+						>
+							🎆 Ohňostroj (Space)
+						</button>
+						<button class="fx-btn" onclick={spawnComet}>☄️ Střela (C)</button>
+						<button class="fx-btn" onclick={spawnDopplerWave}>🌊 Vlna (W)</button>
+						<button class="fx-btn" onclick={forceCornerHitDemo}>🎯 Roh!</button>
+					</div>
+				</div>
+			</div>
+		{/if}
+	</div>
+
+	<!-- Subtle SKRAT Team Credits Easter Egg at Bottom -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="credits" onclick={(e) => e.stopPropagation()}>
+		<div
+			class="skrat-trigger"
+			onmouseenter={() => (creditsHovered = true)}
+			onmouseleave={() => (creditsHovered = false)}
+		>
+			<svg viewBox="0 0 842 183" fill="none" aria-label="credits to skrat team">
+				<path
+					d="M841.016 3.99999V39.75H787.516V179H746.516V39.75H693.266V3.99999H841.016Z"
+					fill="currentColor"
+				/>
+				<path
+					d="M506.852 179H550.602L607.102 43.25L662.852 179H707.102L629.102 3.99999H585.352L506.852 179Z"
+					fill="currentColor"
+				/>
+				<path
+					d="M411.443 121.25H387.693V179H346.693V3.99999H431.943C444.61 3.99999 455.693 6.49999 465.193 11.5C474.693 16.3333 482.027 23.25 487.193 32.25C492.36 41.25 494.943 51.5833 494.943 63.25C494.943 76.5833 491.443 88 484.443 97.5C477.61 107 467.86 113.75 455.193 117.75L504.693 179H455.943L411.443 121.25ZM454.443 63.75C454.443 55.9167 452.027 49.8333 447.193 45.5C442.527 41.1667 435.86 39 427.193 39H387.443V88.25H427.193C436.027 88.25 442.777 86.1667 447.443 82C452.11 77.6667 454.443 71.5833 454.443 63.75Z"
+					fill="currentColor"
+				/>
+				<path
+					d="M331.295 179H278.045L216.545 109.5V179H175.795V3.99999H216.545V72.5L274.045 3.99999H324.545L250.795 89.75L331.295 179Z"
+					fill="currentColor"
+				/>
+				<path
+					d="M75.75 183C61.4167 183 47.5833 180.833 34.25 176.5C21.0833 172.167 9.66667 166.083 0 158.25L21.25 128.5C36.75 140.667 54.8333 146.75 75.5 146.75C85.8333 146.75 94 145 100 141.5C106.167 138 109.25 133.25 109.25 127.25C109.25 121.583 106.417 117.167 100.75 114C95.0833 110.833 86.0833 108.583 73.75 107.25C49.9167 104.583 32.4167 99 21.25 90.5C10.25 82 4.75 69.8333 4.75 54C4.75 43.3333 7.75 33.9167 13.75 25.75C19.75 17.5833 28.1667 11.25 39 6.75001C49.8333 2.25001 62.3333 0 76.5 0C88.6667 0 100.5 1.75 112 5.24999C123.667 8.75 133.917 13.6667 142.75 20L123.5 48.75C109.833 39.25 94.75 34.5 78.25 34.5C68.0833 34.5 59.9167 36.1667 53.75 39.5C47.75 42.8333 44.75 47.3333 44.75 53C44.75 58.5 47.3333 62.75 52.5 65.75C57.8333 68.75 66.6667 71 79 72.5C102.667 75.1667 120.333 81.0833 132 90.25C143.667 99.25 149.5 111.667 149.5 127.5C149.5 138.5 146.417 148.25 140.25 156.75C134.083 165.083 125.417 171.583 114.25 176.25C103.083 180.75 90.25 183 75.75 183Z"
+					fill="currentColor"
+				/>
+			</svg>
+		</div>
+
+		<div class="content" class:hovered={creditsHovered}>
+			<h3 class="credits-title">Credits:</h3>
+			<p style="transition-delay: 0.05s">
+				<span class="bold">Ondřej Urban:</span> frontend developer, designer
+			</p>
+			<p style="transition-delay: 0.10s">
+				<span class="bold">Rostislav Kozlík:</span> backend developer
+			</p>
+			<p style="transition-delay: 0.15s">
+				<span class="bold">Šimon Vecka:</span> on-site round hardware engineer, photographer
+			</p>
+			<p style="transition-delay: 0.20s">
+				<span class="bold">Tomáš Jodl:</span> on-site round hardware engineer, photographer
+			</p>
+		</div>
+	</div>
 </main>
 
 <style lang="scss">
-    main {
-        position: relative;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        height: 100%;
+	main {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		user-select: none;
+		background-color: #050212;
+	}
 
-        canvas {
-            z-index: -1;
-            background-color: black;
-            filter: invert(0%);
-        }
+	canvas {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		z-index: 0;
+		pointer-events: none;
+	}
 
-        .title {
-            position: absolute;
-            top: 0px;
-            left: 0px;
-            width: 100%;
-            height: 100%;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
+	/* Stealth Top-Right Controls */
+	.top-controls {
+		position: absolute;
+		top: 18px;
+		right: 22px;
+		z-index: 30;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		opacity: 0.16;
+		transition: opacity 0.25s ease;
 
-            h1 {
-                font-family: 'Fredoka';
-                margin: 0px;
+		&:hover,
+		&:focus-within {
+			opacity: 1;
+		}
+	}
 
-                letter-spacing: 5px;
-                font-size: 100px;
-                font-weight: 600;
-                box-sizing: border-box;
-                border-radius: 5px;
-                padding: 9px 25px;
-                color: color-mix(in srgb, var(--color-purple) 40%, black 60%);
-                color: white;
-                filter: drop-shadow(3px -10px 0px #ffffff50);
+	.corner-counter {
+		font-family: 'Fredoka', sans-serif;
+		font-weight: 600;
+		font-size: 14px;
+		color: #fff;
+		background: rgba(149, 0, 235, 0.35);
+		border: 1.5px dashed var(--color-yellow);
+		padding: 5px 10px;
+		border-radius: 6px;
+		backdrop-filter: blur(6px);
+	}
 
-                &.blinking {
-                    animation: blink 1s infinite;
-                }
-            }
+	.icon-btn {
+		all: unset;
+		cursor: pointer;
+		width: 36px;
+		height: 36px;
+		border-radius: 8px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 17px;
+		color: #ffffff;
+		background: rgba(255, 255, 255, 0.08);
+		border: 1.5px solid rgba(255, 255, 255, 0.14);
+		backdrop-filter: blur(6px);
+		transition: all 0.2s ease;
 
-            .inputs {
-                margin-top: 20px;
-                display: flex;
-                flex-direction: row;
-                gap: 20px;
-                background-color: #F0F0F030;
-                backdrop-filter: blur(3px);
-                padding: 15px;
-                border-radius: 5px;
-                
-                label {
-                    display: flex;
-                    flex-direction: column;
-                    color: white;
-                    font-family: 'Fredoka';
-                    font-weight: 500;
-                }
+		&:hover,
+		&.active {
+			background: rgba(149, 0, 235, 0.45);
+			border-color: var(--color-pink);
+			transform: translateY(-2px);
+		}
+	}
 
-                input {
-                    margin-top: 5px;
-                    padding: 5px;
-                    border-radius: 3px;
-                    border: none;
-                }
-            }
+	/* Giant Expanding Ghost Number (Final 10s) */
+	.ghost-number {
+		position: absolute;
+		z-index: 2;
+		font-family: 'Fredoka', sans-serif;
+		font-weight: 700;
+		font-size: min(55vw, 55vh);
+		line-height: 1;
+		pointer-events: none;
+		opacity: 0;
+		animation: ghost-zoom 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+		filter: drop-shadow(0 0 40px currentColor);
+	}
 
-        }
+	@keyframes ghost-zoom {
+		0% {
+			opacity: 0.52;
+			transform: scale(0.45);
+		}
+		100% {
+			opacity: 0;
+			transform: scale(1.75);
+		}
+	}
 
-        @keyframes blink {
-            0% { opacity: 1; }
-            50% { opacity: 0; }
-            100% { opacity: 1; }
-        }
+	/* Celebratory Toast Callout */
+	.event-toast {
+		position: absolute;
+		top: 38px;
+		z-index: 25;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 10px 24px;
+		border-radius: 10px;
+		font-family: 'Fredoka', sans-serif;
+		font-size: 22px;
+		font-weight: 600;
+		letter-spacing: 1px;
+		color: #ffffff;
+		background: rgba(12, 5, 32, 0.82);
+		border: 2.5px dashed var(--toast-color, var(--color-pink));
+		box-shadow: 0 0 28px color-mix(in srgb, var(--toast-color, #eb0072) 55%, transparent);
+		backdrop-filter: blur(10px);
+		pointer-events: none;
+		animation: toast-pop 0.4s cubic-bezier(0.18, 1.25, 0.4, 1) forwards;
 
-        .credits {
-            user-select: none;
-            position: absolute;
-            bottom: 30px;
-            width: 100%;
-            display: flex;
-            justify-content: center;
+		.toast-dot {
+			width: 10px;
+			height: 10px;
+			border-radius: 3px;
+			background: var(--toast-color, var(--color-yellow));
+			animation: spin-step 1s steps(4, end) infinite;
+		}
+	}
 
-            img {
-                width: 250px;
-                opacity: 0.03;
-                cursor: pointer;
-            }
+	@keyframes toast-pop {
+		0% {
+			opacity: 0;
+			transform: translateY(-22px) scale(0.82);
+		}
+		100% {
+			opacity: 1;
+			transform: translateY(0) scale(1);
+		}
+	}
 
-            .content {
-                // width: 100%;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
-                position: absolute;
-                top: -20px;
-                transform: translateY(-100%);
-                gap: 10px;
-                padding: 10px 20px;
+	/* Centerpiece Stage */
+	.stage {
+		position: relative;
+		z-index: 10;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 18px;
+		transform: translate3d(calc(var(--px-x, 0px) * -0.6), calc(var(--px-y, 0px) * -0.6), 0);
+	}
 
-                border-radius: 5px;
-                transition: all 0.5s cubic-bezier(0.215, 0.610, 0.355, 1);
+	.brand-header {
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		padding: 6px 18px;
+		border-radius: 10px;
+		background: rgba(10, 4, 28, 0.48);
+		backdrop-filter: blur(6px);
+		border: 1px solid rgba(255, 255, 255, 0.1);
 
-                h3.title {
-                    all: unset;
-                    font-family: 'Fredoka';
-                    font-size: 25px;
-                    font-weight: 600;
-                    color: color-mix(in srgb, var(--color-purple) 30%, #444444 70%);
-                    transform: TranslateY(30px);
-                    opacity: 0;
-                    transition: all 0.5s cubic-bezier(0.55, 0.055, 0.675, 0.19);
-                    // transition: all 0.5s cubic-bezier(0.215, 0.610, 0.355, 1);
-                }
+		.brand-emblem {
+			height: 24px;
+			width: auto;
+			filter: drop-shadow(0 0 10px rgba(235, 0, 114, 0.45));
+		}
 
-                p {
-                    font-family: 'Fredoka';
-                    font-size: 16px;
-                    font-weight: 500;
-                    color: color-mix(in srgb, var(--color-purple) 10%, gray 90%);
-                    margin: 0px;
-                    transform: TranslateY(30px);
-                    opacity: 0;
-                    transition: all 0.5s cubic-bezier(0.55, 0.055, 0.675, 0.19);
+		.vlna-emblem {
+			height: 28px;
+		}
 
-                    .bold {
-                        font-weight: 600;
-                        color: color-mix(in srgb, var(--color-purple) 50%, black 50%);
-                    }
-                }
+		.brand-name {
+			font-family: 'Lexend', sans-serif;
+			font-weight: 700;
+			font-size: 15px;
+			letter-spacing: 2.5px;
+			color: rgba(248, 247, 255, 0.88);
+		}
+	}
 
-                &.hovered {
-                    backdrop-filter: blur(3px);
-                    background-color: #F0F0F030;
-                    box-sizing: border-box;
-                    box-shadow: 0px 0px 10px #F0F0F0;
+	.phase-pill {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 7px 20px;
+		border-radius: 8px;
+		background: rgba(16, 7, 42, 0.68);
+		border: 2px dashed color-mix(in srgb, var(--active-accent) 75%, white 25%);
+		backdrop-filter: blur(8px);
+		box-shadow: 0 0 22px color-mix(in srgb, var(--active-accent) 30%, transparent);
+		transition: border-color 0.25s ease, box-shadow 0.25s ease;
 
-                    p, h3.title {
-                        transition: all 0.5s cubic-bezier(0.215, 0.610, 0.355, 1);
+		.phase-text {
+			font-family: 'Fredoka', sans-serif;
+			font-weight: 600;
+			font-size: 18px;
+			letter-spacing: 2.5px;
+			color: #ffffff;
+		}
 
-                        opacity: 1;
-                        transform: translateY(0px);
-                    }
-                }
-            }
-        }
+		.mini-block {
+			width: 10px;
+			height: 10px;
+			border-radius: 2.5px;
+			display: inline-block;
+		}
+		.b-purple {
+			background: var(--color-purple);
+		}
+		.b-pink {
+			background: var(--color-pink);
+		}
+		.b-orange {
+			background: var(--color-orange);
+		}
+		.b-yellow {
+			background: var(--color-yellow);
+		}
 
-        .results {
-            position: absolute;
-            top: 200px;
+		&.urgent {
+			animation: urgent-pill 0.5s ease-in-out infinite alternate;
+		}
 
-            .stats {
-                position: relative;
-                width: 100%;
-                display: flex;
-                flex-direction: row;
-                align-items: center;
-                justify-content: space-evenly;
-    
-                .property-wrapper {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 15px;
-                    justify-content: center;
-                    align-items: center;
-                    padding-top: 100px;
-                    backdrop-filter: blur(3px);
-                    background-color: #F0F0F030;
-                    box-sizing: border-box;
-                    box-shadow: 0px 0px 10px #F0F0F0;
-                    border-radius: 5px;
-                    padding: 9px 25px;
-    
-                    .value {
-                        font-family: 'Lexend';
-                        font-size: 60px;
-                        margin: 0px;
-                        padding: 10px 60px;
-    
-                        border-bottom: 3px color-mix(in srgb, var(--color-purple) 30%, black 70%) dashed;
-                    }
-    
-                    .name {
-                        font-family: 'Fredoka';
-                        font-size: 25px;
-                        color: color-mix(in srgb, var(--color-purple) 30%, black 70%);
-                        font-weight: 500;
-                        margin: 0px;
-                    }
-                }
-    
-    
-    
-                .money {
-                    .value {
-                        color: var(--color-pink);
-                    }
-                }
-                .rank {
-                    .value {
-                        color: var(--color-yellow);
-                    }
-                }
-            }
-    
-            .message {
-                margin-top: 70px;
-                font-family: 'Fredoka';
-                font-weight: 500;
-                color: color-mix(in srgb, var(--color-purple) 30%, black 70%);
-                backdrop-filter: blur(3px);
-                background-color: #F0F0F030;
-                box-sizing: border-box;
-                box-shadow: 0px 0px 10px #F0F0F0;
-                border-radius: 5px;
-                padding: 9px 25px;
-            }
-        }
-    }
+		&.overdrive {
+			background: rgba(235, 0, 114, 0.28);
+			transform: scale(1.08);
+		}
+
+		&.ended {
+			animation: outline-cycle 2s steps(1, end) infinite;
+		}
+	}
+
+	@keyframes urgent-pill {
+		from {
+			transform: scale(1);
+		}
+		to {
+			transform: scale(1.05);
+		}
+	}
+
+	/* Main Clock Card */
+	.clock-frame {
+		position: relative;
+		cursor: pointer;
+		padding: 18px 42px;
+		border-radius: 16px;
+		background: linear-gradient(
+			135deg,
+			rgba(20, 8, 52, 0.62) 0%,
+			rgba(8, 4, 24, 0.52) 100%
+		);
+		backdrop-filter: blur(10px);
+		outline: 3.5px dashed color-mix(in srgb, var(--active-accent) 72%, transparent);
+		outline-offset: 6px;
+		box-shadow:
+			0 12px 45px rgba(0, 0, 0, 0.55),
+			0 0 42px color-mix(in srgb, var(--active-accent) 26%, transparent),
+			inset 0 0 24px rgba(255, 255, 255, 0.04);
+		transform: scale(var(--beat-scale, 1));
+		transition:
+			outline-color 0.2s ease,
+			box-shadow 0.2s ease;
+
+		&:hover {
+			outline-color: #ffffff90;
+		}
+
+		&.urgent {
+			outline-width: 4.5px;
+			box-shadow:
+				0 12px 50px rgba(0, 0, 0, 0.6),
+				0 0 65px color-mix(in srgb, var(--active-accent) 48%, transparent);
+		}
+
+		&.overdrive {
+			outline-width: 5.5px;
+			background: linear-gradient(
+				135deg,
+				rgba(60, 0, 139, 0.58) 0%,
+				rgba(235, 0, 114, 0.28) 100%
+			);
+		}
+
+		&.ended {
+			animation:
+				outline-cycle 1.6s steps(1, end) infinite,
+				celebration-bob 1.2s ease-in-out infinite alternate;
+		}
+	}
+
+	/* 4 Corner Pixel Blocks orbiting/stepping like ContestSimple.svelte */
+	.corner-cube {
+		position: absolute;
+		width: 15px;
+		height: 15px;
+		border-radius: 4px;
+		pointer-events: none;
+		box-shadow: 0 0 12px currentColor;
+
+		&.c1 {
+			top: -12px;
+			left: -12px;
+			background: var(--color-purple);
+			color: var(--color-purple);
+			animation: color-step 4s steps(1, end) infinite;
+		}
+		&.c2 {
+			top: -12px;
+			right: -12px;
+			background: var(--color-pink);
+			color: var(--color-pink);
+			animation: color-step 4s steps(1, end) infinite -1s;
+		}
+		&.c3 {
+			bottom: -12px;
+			right: -12px;
+			background: var(--color-orange);
+			color: var(--color-orange);
+			animation: color-step 4s steps(1, end) infinite -2s;
+		}
+		&.c4 {
+			bottom: -12px;
+			left: -12px;
+			background: var(--color-yellow);
+			color: var(--color-yellow);
+			animation: color-step 4s steps(1, end) infinite -3s;
+		}
+	}
+
+	@keyframes color-step {
+		0% {
+			background: var(--color-purple);
+			box-shadow: 0 0 12px var(--color-purple);
+		}
+		25% {
+			background: var(--color-pink);
+			box-shadow: 0 0 12px var(--color-pink);
+		}
+		50% {
+			background: var(--color-orange);
+			box-shadow: 0 0 12px var(--color-orange);
+		}
+		75% {
+			background: var(--color-yellow);
+			box-shadow: 0 0 12px var(--color-yellow);
+		}
+	}
+
+	@keyframes outline-cycle {
+		0% {
+			outline-color: var(--color-purple);
+			border-color: var(--color-purple);
+		}
+		25% {
+			outline-color: var(--color-pink);
+			border-color: var(--color-pink);
+		}
+		50% {
+			outline-color: var(--color-orange);
+			border-color: var(--color-orange);
+		}
+		75% {
+			outline-color: var(--color-yellow);
+			border-color: var(--color-yellow);
+		}
+	}
+
+	@keyframes celebration-bob {
+		from {
+			transform: scale(1) rotate(-0.6deg);
+		}
+		to {
+			transform: scale(1.04) rotate(0.6deg);
+		}
+	}
+
+	.clock-digits {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.14em;
+		font-family: 'Fredoka', sans-serif;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
+		color: #ffffff;
+	}
+
+	.time-group {
+		display: flex;
+		align-items: center;
+	}
+
+	.digit-slot {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 0.66em;
+		text-align: center;
+	}
+
+	.digit-char {
+		display: inline-block;
+		text-shadow:
+			calc(var(--px-x, 0px) * 0.45 + 4px) calc(var(--px-y, 0px) * 0.45 - 7px) 0px
+				color-mix(in srgb, var(--active-accent) 78%, transparent),
+			0 0 28px color-mix(in srgb, var(--active-accent) 52%, transparent);
+		animation: digit-pop 0.34s cubic-bezier(0.2, 1.45, 0.4, 1);
+	}
+
+	.seconds-group .digit-char {
+		color: #ffffff;
+	}
+
+	@keyframes digit-pop {
+		0% {
+			transform: translateY(-0.14em) scale(1.22);
+			color: #fff6cc;
+		}
+		60% {
+			transform: translateY(0.02em) scale(0.96);
+		}
+		100% {
+			transform: translateY(0) scale(1);
+			color: #ffffff;
+		}
+	}
+
+	/* Stacked StřelaVlna Rounded-Block Colons */
+	.pixel-colon {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: calc(var(--colon-size, 14px) * 1.15);
+		padding-inline: 0.04em;
+
+		.colon-dot {
+			width: var(--colon-size, 14px);
+			height: var(--colon-size, 14px);
+			border-radius: calc(var(--colon-size, 14px) * 0.25);
+			box-shadow: 0 0 12px currentColor;
+			transform: scale(var(--beat-scale, 1));
+			transition: background-color 0.2s ease;
+		}
+	}
+
+	/* Segmented Pixel-Block Progress Bar */
+	.pixel-progress {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 8px 14px;
+		border-radius: 10px;
+		background: rgba(10, 4, 28, 0.55);
+		backdrop-filter: blur(6px);
+		border: 1px solid rgba(255, 255, 255, 0.08);
+	}
+
+	.prog-block {
+		width: 13px;
+		height: 13px;
+		border-radius: 3.5px;
+		background: rgba(255, 255, 255, 0.09);
+		transition:
+			background-color 0.3s ease,
+			transform 0.3s ease,
+			box-shadow 0.3s ease;
+
+		&.filled {
+			background: var(--seg-color);
+			box-shadow: 0 0 10px color-mix(in srgb, var(--seg-color) 65%, transparent);
+		}
+
+		&.leading {
+			transform: scale(1.3);
+			animation: lead-pulse 0.8s ease-in-out infinite alternate;
+		}
+	}
+
+	@keyframes lead-pulse {
+		from {
+			transform: scale(1.15);
+			filter: brightness(1);
+		}
+		to {
+			transform: scale(1.38);
+			filter: brightness(1.35);
+		}
+	}
+
+	@keyframes spin-step {
+		0% {
+			transform: rotate(0deg);
+		}
+		100% {
+			transform: rotate(360deg);
+		}
+	}
+
+	/* Settings Drawer */
+	.settings-panel {
+		margin-top: 8px;
+		width: min(92vw, 760px);
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+		padding: 18px 22px;
+		border-radius: 12px;
+		background: rgba(14, 7, 36, 0.9);
+		backdrop-filter: blur(16px);
+		border: 2px dashed rgba(149, 0, 235, 0.7);
+		box-shadow: 0 16px 50px rgba(0, 0, 0, 0.75);
+		color: #ffffff;
+		font-family: 'Lexend', sans-serif;
+		z-index: 40;
+	}
+
+	.settings-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+
+		h4 {
+			margin: 0;
+			font-family: 'Fredoka', sans-serif;
+			font-size: 19px;
+			font-weight: 600;
+			color: #ffffff;
+		}
+
+		.close-btn {
+			all: unset;
+			cursor: pointer;
+			width: 28px;
+			height: 28px;
+			border-radius: 6px;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			background: rgba(255, 255, 255, 0.1);
+			&:hover {
+				background: var(--color-pink);
+			}
+		}
+	}
+
+	.settings-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+		gap: 12px;
+
+		label {
+			display: flex;
+			flex-direction: column;
+			gap: 5px;
+			font-size: 12.5px;
+			font-weight: 500;
+			color: rgba(248, 247, 255, 0.82);
+		}
+
+		input[type='datetime-local'],
+		input[type='text'],
+		.num-input,
+		select {
+			padding: 7px 10px;
+			border-radius: 6px;
+			border: 1.5px solid rgba(255, 255, 255, 0.16);
+			background: rgba(255, 255, 255, 0.08);
+			color: #ffffff;
+			font-family: 'Lexend', sans-serif;
+			font-size: 13px;
+			outline: none;
+
+			&:focus {
+				border-color: var(--color-yellow);
+			}
+		}
+
+		select option {
+			background: #12082e;
+			color: #ffffff;
+		}
+	}
+
+	.range-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+
+		input[type='range'] {
+			flex: 1;
+			accent-color: var(--color-pink);
+		}
+
+		.num-input {
+			width: 68px;
+		}
+	}
+
+	.toggles-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 10px;
+	}
+
+	.checkbox-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		padding: 6px 12px;
+		border-radius: 8px;
+		background: rgba(255, 255, 255, 0.07);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		font-size: 13px;
+		cursor: pointer;
+
+		input {
+			accent-color: var(--color-pink);
+		}
+
+		&:hover {
+			border-color: var(--color-purple);
+		}
+	}
+
+	.actions-bar {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding-top: 6px;
+		border-top: 1px solid rgba(255, 255, 255, 0.1);
+	}
+
+	.action-group {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+
+		.group-label {
+			font-size: 12px;
+			color: rgba(248, 247, 255, 0.65);
+			margin-right: 4px;
+		}
+
+		button {
+			all: unset;
+			cursor: pointer;
+			padding: 5px 11px;
+			border-radius: 6px;
+			font-size: 12.5px;
+			font-weight: 500;
+			background: rgba(60, 0, 139, 0.55);
+			border: 1px solid rgba(149, 0, 235, 0.55);
+			color: #ffffff;
+			transition: all 0.15s ease;
+
+			&:hover {
+				background: var(--color-purple);
+				transform: translateY(-1px);
+			}
+
+			&.fx-btn {
+				background: rgba(235, 0, 114, 0.32);
+				border-color: rgba(235, 110, 0, 0.65);
+
+				&:hover {
+					background: var(--color-pink);
+				}
+			}
+		}
+	}
+
+	/* Restored SKRAT Credits Footer */
+	.credits {
+		user-select: none;
+		position: absolute;
+		bottom: 20px;
+		z-index: 15;
+		width: 100%;
+		display: flex;
+		justify-content: center;
+		pointer-events: none;
+
+		.skrat-trigger {
+			pointer-events: auto;
+			width: 150px;
+			color: #ffffff;
+			opacity: 0.05;
+			cursor: pointer;
+			transition:
+				opacity 0.35s ease,
+				color 0.35s ease;
+
+			&:hover {
+				opacity: 0.32;
+				color: var(--color-yellow);
+			}
+
+			svg {
+				width: 100%;
+				height: auto;
+				display: block;
+			}
+		}
+
+		.content {
+			display: flex;
+			flex-direction: column;
+			align-items: center;
+			justify-content: center;
+			position: absolute;
+			top: -16px;
+			transform: translateY(-100%);
+			gap: 8px;
+			padding: 14px 24px;
+			border-radius: 10px;
+			transition: all 0.45s cubic-bezier(0.215, 0.61, 0.355, 1);
+
+			h3.credits-title {
+				margin: 0;
+				font-family: 'Fredoka', sans-serif;
+				font-size: 22px;
+				font-weight: 600;
+				color: var(--color-yellow);
+				transform: translateY(24px);
+				opacity: 0;
+				transition: all 0.4s cubic-bezier(0.55, 0.055, 0.675, 0.19);
+			}
+
+			p {
+				font-family: 'Fredoka', sans-serif;
+				font-size: 15px;
+				font-weight: 400;
+				color: rgba(248, 247, 255, 0.85);
+				margin: 0;
+				transform: translateY(24px);
+				opacity: 0;
+				transition: all 0.4s cubic-bezier(0.55, 0.055, 0.675, 0.19);
+
+				.bold {
+					font-weight: 600;
+					color: var(--color-pink);
+				}
+			}
+
+			&.hovered {
+				backdrop-filter: blur(12px);
+				background-color: rgba(14, 7, 36, 0.88);
+				border: 2px dashed var(--color-purple);
+				box-shadow: 0 0 25px rgba(149, 0, 235, 0.45);
+
+				p,
+				h3.credits-title {
+					transition: all 0.45s cubic-bezier(0.215, 0.61, 0.355, 1);
+					opacity: 1;
+					transform: translateY(0px);
+				}
+			}
+		}
+	}
+
+	@media (max-width: 768px) {
+		.clock-frame {
+			padding: 14px 20px;
+		}
+		.brand-header .brand-name {
+			font-size: 12px;
+			letter-spacing: 1.2px;
+		}
+		.pixel-progress {
+			gap: 3px;
+			.prog-block {
+				width: 8px;
+				height: 8px;
+			}
+		}
+	}
 </style>

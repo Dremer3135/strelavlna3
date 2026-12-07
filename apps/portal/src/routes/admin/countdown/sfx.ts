@@ -1,0 +1,147 @@
+// Synthesized Web Audio API sound effects & pixel-art templates for the StřelaVlna countdown.
+// Muted by default so it never surprises presenters; zero external audio files required.
+
+export const BRAND_COLORS = ['#9500EB', '#EB0072', '#EB6E00', '#EBAD00'] as const;
+export const BRAND_BLUE = '#3c008b';
+export const BRAND_LIGHTBLUE = '#003F88';
+
+// Authentic StřelaVlna pixel-block templates (inspired by blocks_clumped.svg, questionmark_*.svg, strela.svg, vlna.svg)
+export const PIXEL_TEMPLATES = {
+	// blocks_clumped.svg (4x2 staggered)
+	clump: [
+		[0, 2, 0, 0],
+		[3, 0, 1, 0]
+	],
+	// questionmark_*.svg (4x7)
+	question: [
+		[0, 1, 1, 0],
+		[1, 0, 0, 1],
+		[0, 0, 0, 1],
+		[0, 0, 1, 0],
+		[0, 1, 0, 0],
+		[0, 0, 0, 0],
+		[0, 1, 0, 0]
+	],
+	// strela.svg inspired pixel dart
+	strela: [
+		[0, 1, 0, 1, 1, 0],
+		[0, 0, 0, 1, 0, 1],
+		[1, 1, 0, 1, 1, 0]
+	],
+	// vlna.svg inspired pixel wave
+	vlna: [
+		[0, 0, 1, 1, 0, 0, 0, 0],
+		[0, 1, 0, 0, 1, 0, 0, 1],
+		[1, 0, 0, 0, 0, 1, 1, 0]
+	]
+} as const;
+
+export const STEM_SYMBOLS = ['π', '∑', 'Δ', 'λ', '√', '∞', 'Ω', 'φ', '∫', '?!', '★'] as const;
+
+class CountdownAudio {
+	private ctx: AudioContext | null = null;
+	public enabled = false;
+
+	private ensureContext(): AudioContext | null {
+		if (!this.enabled || typeof window === 'undefined') return null;
+		if (!this.ctx) {
+			const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+			if (AudioCtx) {
+				this.ctx = new AudioCtx();
+			}
+		}
+		if (this.ctx && this.ctx.state === 'suspended') {
+			this.ctx.resume().catch(() => {});
+		}
+		return this.ctx;
+	}
+
+	private tone(
+		freq: number,
+		duration: number,
+		type: OscillatorType = 'triangle',
+		volume = 0.08,
+		delay = 0,
+		slideTo?: number
+	) {
+		const ctx = this.ensureContext();
+		if (!ctx) return;
+
+		const now = ctx.currentTime + delay;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+
+		osc.type = type;
+		osc.frequency.setValueAtTime(freq, now);
+		if (slideTo !== undefined) {
+			osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + duration);
+		}
+
+		gain.gain.setValueAtTime(0.0001, now);
+		gain.gain.linearRampToValueAtTime(volume, now + 0.008);
+		gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+		osc.connect(gain);
+		gain.connect(ctx.destination);
+
+		osc.start(now);
+		osc.stop(now + duration + 0.02);
+	}
+
+	playTick(secondsLeft: number) {
+		if (!this.enabled) return;
+		if (secondsLeft <= 10 && secondsLeft > 0) {
+			// Escalating hype beep in final 10 seconds
+			const pitch = 520 + (10 - secondsLeft) * 45;
+			this.tone(pitch, 0.14, 'square', 0.07, 0, pitch * 1.12);
+			this.tone(pitch * 0.5, 0.16, 'triangle', 0.08, 0);
+		} else if (secondsLeft > 0 && secondsLeft % 60 === 0) {
+			// Minute milestone chord
+			this.tone(523.25, 0.18, 'triangle', 0.07, 0);
+			this.tone(659.25, 0.18, 'triangle', 0.07, 0.06);
+			this.tone(783.99, 0.25, 'triangle', 0.08, 0.12);
+		} else {
+			// Subtle soft woodblock-like synth tick
+			const notes = [330, 392, 440, 493.88];
+			const f = notes[Math.abs(secondsLeft) % 4];
+			this.tone(f, 0.06, 'sine', 0.035, 0, f * 0.7);
+		}
+	}
+
+	playBounce() {
+		if (!this.enabled) return;
+		this.tone(280 + Math.random() * 120, 0.07, 'sine', 0.03, 0, 480);
+	}
+
+	playCornerJackpot() {
+		if (!this.enabled) return;
+		const arp = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+		arp.forEach((n, i) => {
+			this.tone(n, 0.22, 'square', 0.06, i * 0.065);
+			this.tone(n * 0.5, 0.24, 'triangle', 0.06, i * 0.065);
+		});
+	}
+
+	playFirework() {
+		if (!this.enabled) return;
+		const base = 360 + Math.random() * 260;
+		this.tone(base, 0.16, 'sine', 0.05, 0, base * 1.8);
+		this.tone(base * 1.5, 0.2, 'triangle', 0.04, 0.05, base * 0.6);
+	}
+
+	playFinaleFanfare() {
+		if (!this.enabled) return;
+		const melody = [
+			{ f: 523.25, d: 0.15, t: 0 },
+			{ f: 659.25, d: 0.15, t: 0.12 },
+			{ f: 783.99, d: 0.15, t: 0.24 },
+			{ f: 1046.5, d: 0.45, t: 0.36 }
+		];
+		for (const m of melody) {
+			this.tone(m.f, m.d, 'square', 0.08, m.t);
+			this.tone(m.f * 0.5, m.d + 0.08, 'triangle', 0.09, m.t);
+		}
+	}
+}
+
+export const sfx = new CountdownAudio();
