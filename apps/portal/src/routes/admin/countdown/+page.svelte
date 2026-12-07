@@ -1,27 +1,66 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import {
-		BRAND_COLORS,
-		PIXEL_TEMPLATES,
-		STEM_SYMBOLS,
-		sfx
-	} from './sfx';
+	import { BRAND_COLORS, PIXEL_TEMPLATES, STEM_SYMBOLS, sfx } from './sfx';
+
+	// Viral Chinese Leopard Meimei ("Snowmei" / "Snow Leopard Paws at You") sprites & animations
+	import meimeiClassicUrl from '$lib/assets/images/meimei/meimei_classic.webp';
+	import meimeiHoodieUrl from '$lib/assets/images/meimei/meimei_hoodie.webp';
+	import meimeiMeadowUrl from '$lib/assets/images/meimei/meimei_meadow.webp';
+	import meimeiSquintUrl from '$lib/assets/images/meimei/meimei_squint.webp';
+	import meimeiExplosionUrl from '$lib/assets/images/meimei/meimei_explosion.webp';
+	import meimeiDoodleUrl from '$lib/assets/images/meimei/meimei_doodle.webp';
+	import meimeiOgUrl from '$lib/assets/images/meimei/meimei_og.webp';
+	import meimeiPawingAnimUrl from '$lib/assets/images/meimei/meimei_pawing_anim.webp';
+	import meimeiExplosionAnimUrl from '$lib/assets/images/meimei/meimei_explosion_anim.webp';
+
+	const MEIMEI_SPRITE_URLS = [
+		meimeiClassicUrl, // 0: Iconic Snowmei "*paws at you*"
+		meimeiHoodieUrl, // 1: Golden Mei Mei in snow leopard fur hoodie
+		meimeiMeadowUrl, // 2: Cherry blossom meadow Snowmei
+		meimeiSquintUrl, // 3: Sassy squinting Snowmei
+		meimeiExplosionUrl, // 4: Action-movie Explosion Snowmei!
+		meimeiDoodleUrl, // 5: Hand-drawn doodle Snowmei
+		meimeiOgUrl // 6: Legendary OG Chinese cat Mei Mei
+	] as const;
+
+	const EXPLOSION_MEIMEI_IDX = 4;
+
+	const PAWS_AT_YOU_LINES = [
+		'*paws at you* ... už to máte spočítané? 🐾',
+		'*ťap ťap* ... zkontrolujte si jednotky! 👀',
+		'*paws at you* ... hop online na Střelu & Vlnu!',
+		'*ťap ťap* ... nezapomeňte zaokrouhlit! ✨',
+		'*paws at you* ... Meimei vám drží tlapky! 🐆',
+		'*ťap ťap* ... kolik vám vyšlo π?! 🥧',
+		'*paws at you* ... žádný stres, dáte to! 🔥'
+	] as const;
 
 	// 3D Warp & Camera Constants
 	const SPAWN_DIST = 115;
 	const EXPLOSION_OFFSET = 12;
 	const FDIST = 920;
-	const BASE_SIZE = 0.55;
+	const BASE_SIZE = 0.58;
 	const BASE_CAMERA_SPEED = 6.5;
 
-	const MAX_CUBES = 250;
-	const MAX_PARTICLES = 720;
-	const STORAGE_KEY = 'strelavlna_countdown_v2';
+	const MAX_CUBES = 240;
+	const MAX_PARTICLES = 680;
+	const STORAGE_KEY = 'strelavlna_countdown_meimei_v3';
 
 	type BrandMode = 'both' | 'strela' | 'vlna' | 'minimal';
 	type IntensityMode = 'normal' | 'party' | 'chill';
+	type MeimeiMode = 'max' | 'mix' | 'off';
 	type Phase = 'before' | 'running' | 'ended';
-	type CubeShape = 'single' | 'clump' | 'question' | 'strela' | 'vlna' | 'symbol' | 'beat';
+	type CubeShape =
+		| 'meimei'
+		| 'single'
+		| 'clump'
+		| 'paw'
+		| 'question'
+		| 'strela'
+		| 'vlna'
+		| 'symbol'
+		| 'beat';
+	type PeekEdge = 'bottom-left' | 'bottom-right' | 'left' | 'right';
 
 	type Vector2 = { x: number; y: number };
 	type Vector3 = { x: number; y: number; z: number };
@@ -34,6 +73,7 @@
 		color: number;
 		shape: CubeShape;
 		scale: number;
+		spriteIdx: number;
 		symbol?: string;
 		cluster?: boolean;
 	};
@@ -49,7 +89,8 @@
 		rotSpeed: number;
 		is2D?: boolean;
 		gravity?: number;
-		trail?: boolean;
+		spriteIdx?: number; // When set, renders a mini spinning Meimei stamp!
+		isPaw?: boolean;
 	};
 
 	type Shockwave = {
@@ -72,6 +113,7 @@
 		vy: number;
 		targetY: number;
 		colorIdx: number;
+		spriteIdx: number;
 		trailTimer: number;
 	};
 
@@ -81,16 +123,18 @@
 		vx: number;
 		vy: number;
 		colorIdx: number;
+		spriteIdx: number;
 		life: number;
 		maxLife: number;
 		emitTimer: number;
 	};
 
 	type DopplerWave = {
-		progress: number; // 0..1 across screen
+		progress: number;
 		direction: 1 | -1;
 		colorOffset: number;
 		amplitude: number;
+		spriteOffset: number;
 	};
 
 	type PortalFrame = {
@@ -99,7 +143,14 @@
 		rotation: number;
 	};
 
-	// Helper to format Date to "YYYY-MM-DDTHH:mm" for datetime-local input
+	type PeekabooState = {
+		edge: PeekEdge;
+		caption: string;
+		color: string;
+		animUrl: string;
+		key: number;
+	};
+
 	const formatDateForInput = (date: Date) => {
 		const offset = date.getTimezoneOffset();
 		const localDate = new Date(date.getTime() - offset * 60 * 1000);
@@ -122,7 +173,9 @@
 	let brandMode = $state<BrandMode>('both');
 	let customLabel = $state('');
 	let intensityMode = $state<IntensityMode>('party');
+	let meimeiMode = $state<MeimeiMode>('max');
 	let bouncerEnabled = $state(true);
+	let peekabooEnabled = $state(true);
 	let showProgressBar = $state(true);
 	let soundEnabled = $state(false);
 
@@ -132,20 +185,24 @@
 	let minutesStr = $state('00');
 	let secondsStr = $state('00');
 	let totalSecondsLeft = $state(3600);
-	let progressRatio = $state(0); // 0..1
+	let progressRatio = $state(0);
 
 	// Visual Reactive HUD State
 	let beatColorIdx = $state(0);
-	let beatPulse = $state(0); // 1 -> 0 spring decay on each second
+	let beatPulse = $state(0);
 	let shakeOffset = $state<Vector2>({ x: 0, y: 0 });
 	let parallaxUI = $state<Vector2>({ x: 0, y: 0 });
 	let ghostNumber = $state<{ text: string; key: number } | null>(null);
 	let bannerToast = $state<{ text: string; color: string; key: number } | null>(null);
+	let peekaboo = $state<PeekabooState | null>(null);
 	let cornerHits = $state(0);
 
-	// Track previous digit characters (aligned from right) so only changing digits pop
+	// Track previous digit characters so only changing digits pop
 	let prevChars = $state<string[]>(['0', '1', '0', '0', '0', '0']);
 	let digitPopKeys = $state<number[]>([0, 0, 0, 0, 0, 0]);
+
+	// Pre-baked rounded-square offscreen canvas stamps for 60fps Meimei rendering without ctx.clip()
+	let meimeiStamps: (HTMLCanvasElement | null)[] = Array(MEIMEI_SPRITE_URLS.length).fill(null);
 
 	// Engine State (non-reactive for 60fps canvas loop)
 	let animationFrameId = 0;
@@ -169,20 +226,24 @@
 	let portalFrames: PortalFrame[] = [];
 
 	// Ambient event timers
-	let cometTimer = 7;
-	let dopplerTimer = 13;
+	let cometTimer = 6;
+	let dopplerTimer = 11;
+	let peekabooTimer = 5;
 	let finaleFireworkTimer = 0;
 	let shakeIntensity = 0;
 	let toastTimeout: ReturnType<typeof setTimeout> | null = null;
+	let peekabooTimeout: ReturnType<typeof setTimeout> | null = null;
+	let pawRippleTimeouts: ReturnType<typeof setTimeout>[] = [];
 
-	// Bouncing Mystery [?] Block state
+	// Bouncing Meimei Snow Leopard Block (DVD corner-bounce!)
 	let bouncer = {
 		x: 140,
 		y: 140,
-		vx: 165,
-		vy: 132,
-		size: 68,
+		vx: 168,
+		vy: 136,
+		size: 86,
 		colorIdx: 0,
+		spriteIdx: 0,
 		scaleX: 1,
 		scaleY: 1,
 		trailTimer: 0,
@@ -190,6 +251,7 @@
 	};
 
 	const activeBrandColor = $derived(BRAND_COLORS[beatColorIdx % 4]);
+	const meimeiActive = $derived(meimeiMode !== 'off');
 
 	const headerTitle = $derived.by(() => {
 		if (brandMode === 'strela') return 'PRAŽSKÁ STŘELA';
@@ -212,9 +274,82 @@
 	const isFinalMinute = $derived(phase !== 'ended' && totalSecondsLeft <= 60 && totalSecondsLeft > 0);
 	const isFinalTen = $derived(phase !== 'ended' && totalSecondsLeft <= 10 && totalSecondsLeft > 0);
 
-	// 28 rounded pixel segments for the StřelaVlna progress bar
 	const PROGRESS_SEGMENTS = 28;
 	const filledSegments = $derived(Math.round(progressRatio * PROGRESS_SEGMENTS));
+
+	function preloadMeimeiStamps() {
+		const STAMP_SIZE = 192;
+		const RADIUS = 38; // Authentic StřelaVlna ~20% rounded block corner
+
+		MEIMEI_SPRITE_URLS.forEach((url, idx) => {
+			const img = new Image();
+			img.decoding = 'async';
+			img.onload = () => {
+				const off = document.createElement('canvas');
+				off.width = STAMP_SIZE;
+				off.height = STAMP_SIZE;
+				const octx = off.getContext('2d');
+				if (!octx) return;
+
+				octx.save();
+				octx.beginPath();
+				octx.roundRect(4, 4, STAMP_SIZE - 8, STAMP_SIZE - 8, RADIUS);
+				octx.clip();
+				octx.drawImage(img, 4, 4, STAMP_SIZE - 8, STAMP_SIZE - 8);
+				octx.restore();
+
+				// Crisp white inner gloss highlight so every flying Meimei pops on dark space background
+				octx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+				octx.lineWidth = 3;
+				octx.beginPath();
+				octx.roundRect(5.5, 5.5, STAMP_SIZE - 11, STAMP_SIZE - 11, RADIUS);
+				octx.stroke();
+
+				meimeiStamps[idx] = off;
+			};
+			img.src = url;
+		});
+	}
+
+	function randomSpriteIdx(): number {
+		return Math.floor(Math.random() * MEIMEI_SPRITE_URLS.length);
+	}
+
+	function drawMeimeiCard(
+		c: CanvasRenderingContext2D,
+		spriteIdx: number,
+		size: number,
+		borderColor: string,
+		dashed = false
+	) {
+		const stamp = meimeiStamps[spriteIdx % MEIMEI_SPRITE_URLS.length] ?? meimeiStamps[0];
+		const rx = Math.max(3, size * 0.21);
+
+		// Neon StřelaVlna backing frame
+		c.fillStyle = borderColor;
+		c.beginPath();
+		c.roundRect(-size * 0.54, -size * 0.54, size * 1.08, size * 1.08, rx * 1.1);
+		c.fill();
+
+		if (stamp) {
+			c.drawImage(stamp, -size / 2, -size / 2, size, size);
+		} else {
+			c.fillStyle = borderColor;
+			c.beginPath();
+			c.roundRect(-size / 2, -size / 2, size, size, rx);
+			c.fill();
+		}
+
+		if (dashed && size > 24) {
+			c.strokeStyle = '#ffffff';
+			c.lineWidth = Math.max(1.5, size * 0.035);
+			c.setLineDash([Math.max(4, size * 0.12), Math.max(3, size * 0.09)]);
+			c.beginPath();
+			c.roundRect(-size * 0.56, -size * 0.56, size * 1.12, size * 1.12, rx * 1.15);
+			c.stroke();
+			c.setLineDash([]);
+		}
+	}
 
 	function triggerToast(text: string, color: string = BRAND_COLORS[0], durationMs = 2800) {
 		bannerToast = { text, color, key: Date.now() + Math.random() };
@@ -222,6 +357,85 @@
 		toastTimeout = setTimeout(() => {
 			bannerToast = null;
 		}, durationMs);
+	}
+
+	function triggerPeekaboo(forcedExplosion = false) {
+		if (!meimeiActive || width < 300 || height < 300) return;
+
+		const edges: PeekEdge[] = ['bottom-left', 'bottom-right', 'left', 'right'];
+		const edge = edges[Math.floor(Math.random() * edges.length)];
+		const caption = PAWS_AT_YOU_LINES[Math.floor(Math.random() * PAWS_AT_YOU_LINES.length)];
+		const colorIdx = Math.floor(Math.random() * 4);
+		const color = BRAND_COLORS[colorIdx];
+		const useExplosion = forcedExplosion || isFinalMinute || Math.random() < 0.24;
+
+		peekaboo = {
+			edge,
+			caption: useExplosion ? '*BOOM* ... MEIMEI TADY! 🐾🔥' : caption,
+			color,
+			animUrl: useExplosion ? meimeiExplosionAnimUrl : meimeiPawingAnimUrl,
+			key: Date.now() + Math.random()
+		};
+
+		sfx.playPawTap();
+
+		// Compute approximate paw glass-tap screen coordinates to emit glowing StřelaVlna paw ripples!
+		let tapX = width * 0.16;
+		let tapY = height - 115;
+		if (edge === 'bottom-right') {
+			tapX = width - width * 0.16;
+			tapY = height - 115;
+		} else if (edge === 'left') {
+			tapX = 125;
+			tapY = height * 0.52;
+		} else if (edge === 'right') {
+			tapX = width - 125;
+			tapY = height * 0.52;
+		}
+
+		for (const t of pawRippleTimeouts) clearTimeout(t);
+		pawRippleTimeouts = [];
+
+		[260, 720, 1250].forEach((delay, idx) => {
+			const tid = setTimeout(() => {
+				shockwaves.push({
+					x: tapX,
+					y: tapY,
+					radius: 14,
+					maxRadius: 120 + idx * 35,
+					life: 0.9,
+					maxLife: 0.9,
+					color: BRAND_COLORS[(colorIdx + idx) % 4],
+					roundedSquare: true,
+					dashed: idx % 2 === 1,
+					lineWidth: 3
+				});
+				for (let p = 0; p < 6; p++) {
+					if (particles.length >= MAX_PARTICLES) break;
+					const a = (p / 6) * Math.PI * 2 + Math.random() * 0.4;
+					const sp = 55 + Math.random() * 85;
+					particles.push({
+						position: { x: tapX, y: tapY, z: 0 },
+						velocity: { x: Math.cos(a) * sp, y: Math.sin(a) * sp, z: 0 },
+						life: 0.75,
+						maxLife: 0.75,
+						color: BRAND_COLORS[(colorIdx + p) % 4],
+						size: 13,
+						rotation: (Math.random() - 0.5) * 0.6,
+						rotSpeed: (Math.random() - 0.5) * 2,
+						is2D: true,
+						gravity: 40,
+						isPaw: true
+					});
+				}
+			}, delay);
+			pawRippleTimeouts.push(tid);
+		});
+
+		if (peekabooTimeout) clearTimeout(peekabooTimeout);
+		peekabooTimeout = setTimeout(() => {
+			peekaboo = null;
+		}, 4200);
 	}
 
 	function loadSavedSettings() {
@@ -237,7 +451,9 @@
 			if (parsed.brandMode) brandMode = parsed.brandMode;
 			if (typeof parsed.customLabel === 'string') customLabel = parsed.customLabel;
 			if (parsed.intensityMode) intensityMode = parsed.intensityMode;
+			if (parsed.meimeiMode) meimeiMode = parsed.meimeiMode;
 			if (typeof parsed.bouncerEnabled === 'boolean') bouncerEnabled = parsed.bouncerEnabled;
+			if (typeof parsed.peekabooEnabled === 'boolean') peekabooEnabled = parsed.peekabooEnabled;
 			if (typeof parsed.showProgressBar === 'boolean') showProgressBar = parsed.showProgressBar;
 		} catch {
 			// Ignore storage errors
@@ -256,7 +472,9 @@
 					brandMode,
 					customLabel,
 					intensityMode,
+					meimeiMode,
 					bouncerEnabled,
+					peekabooEnabled,
 					showProgressBar
 				})
 			);
@@ -266,7 +484,6 @@
 	}
 
 	$effect(() => {
-		// Persist settings whenever changed
 		void [
 			startDateVal,
 			endDateVal,
@@ -274,7 +491,9 @@
 			brandMode,
 			customLabel,
 			intensityMode,
+			meimeiMode,
 			bouncerEnabled,
+			peekabooEnabled,
 			showProgressBar
 		];
 		if (typeof window !== 'undefined') {
@@ -288,13 +507,13 @@
 
 	onMount(() => {
 		loadSavedSettings();
+		preloadMeimeiStamps();
 		ctx = canvas.getContext('2d');
 
 		// Align startTime to exact wall-clock second boundary so beat explosions hit right on digit change
 		startTime = Math.floor(Date.now() / 1000) * 1000;
 		nextBeatIndex = Math.ceil((Date.now() - startTime) / 1000);
 
-		// Pre-populate 3D portal tunnel frames & initial starfield cubes
 		for (let i = 1; i <= 7; i++) {
 			portalFrames.push({
 				z: i * 18,
@@ -313,6 +532,8 @@
 	onDestroy(() => {
 		if (animationFrameId) cancelAnimationFrame(animationFrameId);
 		if (toastTimeout) clearTimeout(toastTimeout);
+		if (peekabooTimeout) clearTimeout(peekabooTimeout);
+		for (const t of pawRippleTimeouts) clearTimeout(t);
 	});
 
 	function updateDigitsWithPop(h: string, m: string, s: string, initial = false) {
@@ -349,7 +570,6 @@
 		if (nowMs < startMs) {
 			nextPhase = 'before';
 			diffMs = startMs - nowMs;
-			// Progress toward start (cap reference window to 30 mins for smooth visual bar)
 			const preWindow = 30 * 60 * 1000;
 			progressRatio = Math.max(0, Math.min(1, 1 - diffMs / preWindow));
 		} else if (nowMs < endMs) {
@@ -363,12 +583,11 @@
 			progressRatio = 1;
 		}
 
-		// Detect live phase transitions for grand celebrations!
 		if (!initial && prevPhase !== null && prevPhase !== nextPhase) {
 			if (prevPhase === 'before' && nextPhase === 'running') {
-				triggerGrandCelebration('SOUTĚŽ ZAČÍNÁ! 🚀', BRAND_COLORS[3]);
+				triggerGrandCelebration('SOUTĚŽ ZAČÍNÁ! 🐾🚀', BRAND_COLORS[3]);
 			} else if (nextPhase === 'ended') {
-				triggerGrandCelebration('KONEC SOUTĚŽE! 🎉', BRAND_COLORS[1]);
+				triggerGrandCelebration('KONEC SOUTĚŽE! 🐆🎉', BRAND_COLORS[1]);
 			}
 		}
 		prevPhase = nextPhase;
@@ -396,19 +615,17 @@
 		if (!initial) {
 			sfx.playTick(totalSec);
 
-			// Final 60s toast
 			if (totalSec === 60) {
-				triggerToast('POSLEDNÍ MINUTA! ⚡', BRAND_COLORS[2], 3200);
+				triggerToast('POSLEDNÍ MINUTA! 🐾⚡', BRAND_COLORS[2], 3200);
+				triggerPeekaboo(true);
 				spawnDopplerWave();
 				spawnComet();
 			}
 
-			// Minute milestone vortex (:00)
 			if (totalSec > 0 && seconds === 0 && totalSec !== 60) {
 				spawnMinuteVortex();
 			}
 
-			// Final 10s giant ghost countdown echo
 			if (totalSec <= 10 && totalSec >= 1) {
 				ghostNumber = { text: totalSec.toString(), key: currentWallSec };
 				shakeIntensity = Math.max(shakeIntensity, 6 + (11 - totalSec) * 1.4);
@@ -420,6 +637,7 @@
 		triggerToast(message, color, 5000);
 		sfx.playFinaleFanfare();
 		shakeIntensity = 18;
+		triggerPeekaboo(true);
 		spawnDopplerWave();
 		for (let i = 0; i < 7; i++) {
 			setTimeout(() => {
@@ -434,7 +652,7 @@
 	}
 
 	function spawnMinuteVortex() {
-		// Spiral of all 4 brand colors down the 3D tunnel + dual fireworks
+		// Spiral of Meimei leopard cards & StřelaVlna blocks shooting down the 3D tunnel!
 		for (let i = 0; i < 16; i++) {
 			if (fallingCubes.length >= MAX_CUBES) break;
 			const angle = (i / 16) * Math.PI * 4;
@@ -446,11 +664,12 @@
 					z: cameraPosition.z + 28 + i * 4.5
 				},
 				drift: { x: 0, y: 0 },
-				orientation: (angle * 180) / Math.PI,
-				angularSpeed: 140,
+				orientation: ((Math.random() - 0.5) * 40),
+				angularSpeed: (Math.random() - 0.5) * 75,
 				color: i % 4,
-				shape: i % 4 === 0 ? 'clump' : 'single',
-				scale: 1.25
+				shape: meimeiActive && i % 2 === 0 ? 'meimei' : 'paw',
+				scale: 1.75,
+				spriteIdx: i % MEIMEI_SPRITE_URLS.length
 			});
 		}
 		if (width > 0 && height > 0) {
@@ -461,15 +680,28 @@
 
 	function pickAmbientShape(): CubeShape {
 		const r = Math.random();
-		if (intensityMode === 'chill') {
-			return r < 0.85 ? 'single' : 'clump';
+		if (meimeiMode === 'max') {
+			if (r < 0.36) return 'meimei';
+			if (r < 0.56) return 'single';
+			if (r < 0.7) return 'paw';
+			if (r < 0.8) return 'clump';
+			if (r < 0.88) return 'symbol';
+			if (r < 0.94) return 'question';
+			return Math.random() < 0.5 ? 'strela' : 'vlna';
 		}
+		if (meimeiMode === 'mix') {
+			if (r < 0.18) return 'meimei';
+			if (r < 0.62) return 'single';
+			if (r < 0.72) return 'paw';
+			if (r < 0.82) return 'clump';
+			if (r < 0.9) return 'symbol';
+			return Math.random() < 0.5 ? 'strela' : 'vlna';
+		}
+		// 'off' fallback: pure StřelaVlna pixel blocks
 		if (r < 0.62) return 'single';
 		if (r < 0.75) return 'clump';
 		if (r < 0.83) return 'question';
 		if (r < 0.91) return 'symbol';
-		if (brandMode === 'strela') return 'strela';
-		if (brandMode === 'vlna') return 'vlna';
 		return Math.random() < 0.5 ? 'strela' : 'vlna';
 	}
 
@@ -478,24 +710,30 @@
 
 		let x = 0;
 		let y = 0;
-		// Keep central corridor clear for hero beat blocks & timer readability
 		do {
 			x = (Math.random() - 0.5) * 64;
 			y = (Math.random() - 0.5) * 48;
-		} while (Math.abs(x) < 9 && Math.abs(y) < 7);
+		} while (Math.abs(x) < 9.5 && Math.abs(y) < 7.5);
 
 		const shape = pickAmbientShape();
+		const isMeimei = shape === 'meimei';
 		fallingCubes.push({
 			position: { x, y, z: cameraPosition.z + zOffset },
 			drift: {
-				x: (Math.random() - 0.5) * 0.8,
-				y: (Math.random() - 0.5) * 0.8
+				x: (Math.random() - 0.5) * 0.85,
+				y: (Math.random() - 0.5) * 0.85
 			},
-			orientation: Math.random() * 360,
-			angularSpeed: (Math.random() * 2 - 1) * 95,
+			// Keep Meimei cards mostly upright with playful tilt wobble so kids clearly see her face & paw!
+			orientation: isMeimei ? (Math.random() - 0.5) * 34 : Math.random() * 360,
+			angularSpeed: isMeimei ? (Math.random() - 0.5) * 42 : (Math.random() * 2 - 1) * 95,
 			color: Math.floor(Math.random() * 4),
 			shape,
-			scale: shape === 'single' ? 0.7 + Math.random() * 0.9 : 0.85 + Math.random() * 0.45,
+			scale: isMeimei
+				? 1.55 + Math.random() * 0.85
+				: shape === 'single'
+					? 0.7 + Math.random() * 0.9
+					: 0.9 + Math.random() * 0.45,
+			spriteIdx: randomSpriteIdx(),
 			symbol:
 				shape === 'symbol'
 					? STEM_SYMBOLS[Math.floor(Math.random() * STEM_SYMBOLS.length)]
@@ -504,7 +742,6 @@
 	}
 
 	function spawnBeatCubes() {
-		// Fast-forward nextBeatIndex if tab was inactive so we don't dump dozens of explosions at once
 		const currentElapsedSec = (Date.now() - startTime) / 1000;
 		if (currentElapsedSec - nextBeatIndex > 2) {
 			nextBeatIndex = Math.floor(currentElapsedSec);
@@ -516,6 +753,10 @@
 			if (beatZ > horizonZ) break;
 
 			const spread = isFinalTen ? 3.5 : 8.5;
+			const spriteIdx = isFinalTen
+				? EXPLOSION_MEIMEI_IDX
+				: Math.abs(nextBeatIndex) % MEIMEI_SPRITE_URLS.length;
+
 			fallingCubes.push({
 				position: {
 					x: (Math.random() - 0.5) * spread,
@@ -523,11 +764,14 @@
 					z: beatZ
 				},
 				drift: { x: 0, y: 0 },
-				orientation: Math.random() * 360,
-				angularSpeed: (Math.random() * 2 - 1) * (isFinalMinute ? 180 : 100),
+				orientation: meimeiActive ? (Math.random() - 0.5) * 26 : Math.random() * 360,
+				angularSpeed: meimeiActive
+					? (Math.random() - 0.5) * (isFinalMinute ? 85 : 40)
+					: (Math.random() * 2 - 1) * 100,
 				color: Math.abs(nextBeatIndex) % 4,
 				shape: 'beat',
-				scale: isFinalTen ? 1.55 : isFinalMinute ? 1.25 : 1.05,
+				scale: (meimeiActive ? 1.5 : 1.05) * (isFinalTen ? 1.4 : isFinalMinute ? 1.2 : 1),
+				spriteIdx,
 				cluster: isFinalMinute || nextBeatIndex % 10 === 0
 			});
 
@@ -535,7 +779,7 @@
 		}
 	}
 
-	function createBeatExplosion(pos: Vector3, colorIdx: number, isCluster = false) {
+	function createBeatExplosion(pos: Vector3, colorIdx: number, spriteIdx: number, isCluster = false) {
 		const color = BRAND_COLORS[colorIdx % 4];
 		beatColorIdx = colorIdx % 4;
 		beatPulse = isFinalTen ? 1.45 : isFinalMinute ? 1.15 : 0.85;
@@ -545,15 +789,21 @@
 		}
 
 		const count =
-			intensityMode === 'chill' ? 28 : isFinalTen ? 85 : isCluster ? 65 : 46;
+			intensityMode === 'chill' ? 28 : isFinalTen ? 78 : isCluster ? 60 : 44;
 
 		for (let i = 0; i < count; i++) {
 			if (particles.length >= MAX_PARTICLES) break;
 			const speed = (6 + Math.random() * 15) * (isFinalTen ? 1.35 : 1);
 			const angle = Math.random() * Math.PI * 2;
-			const zSpeed = (Math.random() - 0.45) * 34;
+			const zSpeed = (Math.random() - 0.45) * 32;
 			const pColor =
 				isCluster || isFinalTen ? BRAND_COLORS[(colorIdx + i) % 4] : color;
+
+			// Mix mini flying Meimei heads, pixel paw prints, and glowing StřelaVlna blocks!
+			const spawnMiniMeimei =
+				meimeiActive &&
+				(meimeiMode === 'max' ? i % 4 === 0 : i % 8 === 0);
+			const spawnMiniPaw = meimeiActive && !spawnMiniMeimei && i % 7 === 1;
 
 			particles.push({
 				position: { x: pos.x, y: pos.y, z: pos.z },
@@ -562,16 +812,25 @@
 					y: Math.sin(angle) * speed,
 					z: zSpeed
 				},
-				life: 1.0,
-				maxLife: 1.0,
+				life: spawnMiniMeimei ? 1.2 : 1.0,
+				maxLife: spawnMiniMeimei ? 1.2 : 1.0,
 				color: pColor,
-				size: 0.16 + Math.random() * 0.24,
-				rotation: Math.random() * Math.PI * 2,
-				rotSpeed: (Math.random() - 0.5) * 10
+				size: spawnMiniMeimei
+					? 0.48 + Math.random() * 0.25
+					: spawnMiniPaw
+						? 0.36
+						: 0.16 + Math.random() * 0.22,
+				rotation: spawnMiniMeimei ? (Math.random() - 0.5) * 0.7 : Math.random() * Math.PI * 2,
+				rotSpeed: spawnMiniMeimei ? (Math.random() - 0.5) * 3.5 : (Math.random() - 0.5) * 10,
+				spriteIdx: spawnMiniMeimei
+					? isCluster
+						? (spriteIdx + i) % MEIMEI_SPRITE_URLS.length
+						: spriteIdx
+					: undefined,
+				isPaw: spawnMiniPaw
 			});
 		}
 
-		// Project 3D explosion center to screen for expanding StřelaVlna shockwave rings
 		const dz = Math.max(1, pos.z - cameraPosition.z);
 		const sx = width / 2 + (pos.x - cameraPosition.x) * (FDIST / dz);
 		const sy = height / 2 + (pos.y - cameraPosition.y) * (FDIST / dz);
@@ -618,19 +877,30 @@
 			vy: (targetY - startY) / flightTime,
 			targetY,
 			colorIdx,
+			spriteIdx: randomSpriteIdx(),
 			trailTimer: 0
 		});
 	}
 
-	function detonateFirework2D(x: number, y: number, colorIdx: number, mega = false) {
+	function detonateFirework2D(
+		x: number,
+		y: number,
+		colorIdx: number,
+		spriteIdx: number,
+		mega = false
+	) {
 		sfx.playFirework();
-		const count = mega ? 76 : 48;
+		const count = mega ? 68 : 44;
 		for (let i = 0; i < count; i++) {
 			if (particles.length >= MAX_PARTICLES) break;
 			const ring = i % 2 === 0 ? 1 : 0.58;
 			const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.18;
-			const speed = (130 + Math.random() * 210) * ring * (mega ? 1.35 : 1);
+			const speed = (135 + Math.random() * 215) * ring * (mega ? 1.35 : 1);
 			const col = mega ? BRAND_COLORS[i % 4] : BRAND_COLORS[(colorIdx + (i % 2)) % 4];
+			const useMeimei =
+				meimeiActive && (meimeiMode === 'max' ? i % 3 === 0 : i % 6 === 0);
+			const usePaw = meimeiActive && !useMeimei && i % 5 === 1;
+
 			particles.push({
 				position: { x, y, z: 0 },
 				velocity: {
@@ -638,15 +908,24 @@
 					y: Math.sin(angle) * speed,
 					z: 0
 				},
-				life: 1.0,
-				maxLife: 1.0,
+				life: useMeimei ? 1.35 : 1.0,
+				maxLife: useMeimei ? 1.35 : 1.0,
 				color: col,
-				size: (mega ? 7 : 5.5) + Math.random() * 5,
-				rotation: Math.random() * Math.PI * 2,
-				rotSpeed: (Math.random() - 0.5) * 9,
+				size: useMeimei
+					? (mega ? 42 : 34) + Math.random() * 12
+					: usePaw
+						? 15
+						: (mega ? 7 : 5.5) + Math.random() * 5,
+				rotation: useMeimei ? (Math.random() - 0.5) * 0.6 : Math.random() * Math.PI * 2,
+				rotSpeed: useMeimei ? (Math.random() - 0.5) * 3.5 : (Math.random() - 0.5) * 9,
 				is2D: true,
-				gravity: 190,
-				trail: i % 3 === 0
+				gravity: useMeimei ? 150 : 190,
+				spriteIdx: useMeimei
+					? mega
+						? (spriteIdx + i) % MEIMEI_SPRITE_URLS.length
+						: spriteIdx
+					: undefined,
+				isPaw: usePaw
 			});
 		}
 
@@ -667,20 +946,22 @@
 	function spawnComet() {
 		if (width <= 0 || height <= 0) return;
 		const fromLeft = Math.random() < 0.5;
-		const startX = fromLeft ? -60 : width + 60;
-		const startY = height * (0.12 + Math.random() * 0.65);
+		const startX = fromLeft ? -70 : width + 70;
+		const startY = height * (0.14 + Math.random() * 0.65);
 		const angle = fromLeft
-			? (Math.random() - 0.5) * 0.55
-			: Math.PI + (Math.random() - 0.5) * 0.55;
-		const speed = 780 + Math.random() * 320;
+			? (Math.random() - 0.5) * 0.52
+			: Math.PI + (Math.random() - 0.5) * 0.52;
+		const speed = 720 + Math.random() * 280;
 		comets.push({
 			x: startX,
 			y: startY,
 			vx: Math.cos(angle) * speed,
 			vy: Math.sin(angle) * speed,
 			colorIdx: Math.floor(Math.random() * 4),
-			life: 1.8,
-			maxLife: 1.8,
+			// Action-movie Explosion Meimei rides the Střela comet!
+			spriteIdx: Math.random() < 0.65 ? EXPLOSION_MEIMEI_IDX : randomSpriteIdx(),
+			life: 2.0,
+			maxLife: 2.0,
 			emitTimer: 0
 		});
 	}
@@ -690,29 +971,28 @@
 			progress: 0,
 			direction: Math.random() < 0.5 ? 1 : -1,
 			colorOffset: Math.floor(Math.random() * 4),
-			amplitude: 38 + Math.random() * 26
+			amplitude: 40 + Math.random() * 26,
+			spriteOffset: randomSpriteIdx()
 		});
 	}
 
 	function forceCornerHitDemo() {
 		if (!bouncerEnabled) bouncerEnabled = true;
-		// Aim mystery block right into bottom-right corner so kids can witness a live corner hit!
-		bouncer.x = Math.max(80, width - bouncer.size - 150);
-		bouncer.y = Math.max(80, height - bouncer.size - 150);
-		bouncer.vx = 210;
-		bouncer.vy = 210;
+		bouncer.x = Math.max(80, width - bouncer.size - 155);
+		bouncer.y = Math.max(80, height - bouncer.size - 155);
+		bouncer.vx = 215;
+		bouncer.vy = 215;
 	}
 
 	function updateBouncer(dt: number) {
 		if (!bouncerEnabled || width < 200 || height < 200) return;
 
 		if (!bouncer.initialized) {
-			bouncer.x = Math.min(width - 120, Math.max(60, width * 0.16));
-			bouncer.y = Math.min(height - 120, Math.max(60, height * 0.24));
+			bouncer.x = Math.min(width - 130, Math.max(60, width * 0.14));
+			bouncer.y = Math.min(height - 130, Math.max(60, height * 0.22));
 			bouncer.initialized = true;
 		}
 
-		// Spring scale recovery
 		bouncer.scaleX += (1 - bouncer.scaleX) * Math.min(1, dt * 14);
 		bouncer.scaleY += (1 - bouncer.scaleY) * Math.min(1, dt * 14);
 
@@ -743,34 +1023,38 @@
 			hitY = true;
 		}
 
-		// Emit subtle pixel crumb trail
+		// Trailing pixel paw prints / crumbs behind bouncing Meimei!
 		bouncer.trailTimer -= dt;
 		if (bouncer.trailTimer <= 0 && particles.length < MAX_PARTICLES) {
-			bouncer.trailTimer = 0.075;
+			bouncer.trailTimer = 0.11;
 			particles.push({
 				position: {
-					x: bouncer.x + bouncer.size / 2 + (Math.random() - 0.5) * 18,
-					y: bouncer.y + bouncer.size / 2 + (Math.random() - 0.5) * 18,
+					x: bouncer.x + bouncer.size / 2 + (Math.random() - 0.5) * 16,
+					y: bouncer.y + bouncer.size / 2 + (Math.random() - 0.5) * 16,
 					z: 0
 				},
 				velocity: {
-					x: -bouncer.vx * 0.12,
-					y: -bouncer.vy * 0.12,
+					x: -bouncer.vx * 0.08,
+					y: -bouncer.vy * 0.08,
 					z: 0
 				},
-				life: 0.55,
-				maxLife: 0.55,
+				life: 0.65,
+				maxLife: 0.65,
 				color: BRAND_COLORS[bouncer.colorIdx % 4],
-				size: 5,
+				size: meimeiActive ? 11 : 5,
 				rotation: 0,
-				rotSpeed: 2,
+				rotSpeed: 1.5,
 				is2D: true,
-				gravity: 0
+				gravity: 0,
+				isPaw: meimeiActive
 			});
 		}
 
 		if (hitX || hitY) {
 			bouncer.colorIdx = (bouncer.colorIdx + 1) % 4;
+			// Swap to a new viral Meimei expression on every wall bounce!
+			bouncer.spriteIdx = (bouncer.spriteIdx + 1) % MEIMEI_SPRITE_URLS.length;
+
 			if (hitX) {
 				bouncer.scaleX = 0.72;
 				bouncer.scaleY = 1.28;
@@ -783,7 +1067,6 @@
 			const cx = bouncer.x + bouncer.size / 2;
 			const cy = bouncer.y + bouncer.size / 2;
 
-			// Check distance to nearest corner for Corner Hit Jackpot or Near-Miss!
 			const distLeft = bouncer.x - 12;
 			const distRight = width - 12 - (bouncer.x + bouncer.size);
 			const distTop = bouncer.y - 12;
@@ -793,40 +1076,47 @@
 				Math.min(distTop, distBottom)
 			);
 
-			if ((hitX && hitY) || minCornerDist <= 18) {
-				// CORNER JACKPOT!!
+			if ((hitX && hitY) || minCornerDist <= 20) {
+				// CORNER JACKPOT!! Switch to Explosion Meimei & erupt!
+				bouncer.spriteIdx = EXPLOSION_MEIMEI_IDX;
 				cornerHits += 1;
 				sfx.playCornerJackpot();
-				shakeIntensity = 16;
-				detonateFirework2D(cx, cy, bouncer.colorIdx, true);
+				shakeIntensity = 17;
+				detonateFirework2D(cx, cy, bouncer.colorIdx, EXPLOSION_MEIMEI_IDX, true);
 				launchFirework(width * 0.35, height * 0.35, (bouncer.colorIdx + 1) % 4);
 				launchFirework(width * 0.65, height * 0.35, (bouncer.colorIdx + 2) % 4);
 				triggerToast(
-					`ROHOVÝ ZÁSAH! 🎯 (${cornerHits}×)`,
+					meimeiActive
+						? `MEIMEI TREFILA ROH! 🐾🎯 (${cornerHits}×)`
+						: `ROHOVÝ ZÁSAH! 🎯 (${cornerHits}×)`,
 					BRAND_COLORS[bouncer.colorIdx % 4],
-					4000
+					4200
 				);
 			} else {
 				sfx.playBounce();
-				if (minCornerDist <= 46) {
-					triggerToast('TĚSNĚ VEDLE ROHU! 👀', BRAND_COLORS[bouncer.colorIdx % 4], 1500);
+				if (minCornerDist <= 48) {
+					triggerToast(
+						meimeiActive ? 'MEIMEI TĚSNĚ VEDLE ROHU! 🐾👀' : 'TĚSNĚ VEDLE ROHU! 👀',
+						BRAND_COLORS[bouncer.colorIdx % 4],
+						1500
+					);
 				}
-				// Small wall-bounce pixel burst
 				for (let i = 0; i < 10; i++) {
 					if (particles.length >= MAX_PARTICLES) break;
 					const a = Math.random() * Math.PI * 2;
-					const sp = 50 + Math.random() * 110;
+					const sp = 55 + Math.random() * 115;
 					particles.push({
 						position: { x: cx, y: cy, z: 0 },
 						velocity: { x: Math.cos(a) * sp, y: Math.sin(a) * sp, z: 0 },
-						life: 0.65,
-						maxLife: 0.65,
-						color: BRAND_COLORS[bouncer.colorIdx % 4],
-						size: 5 + Math.random() * 3,
-						rotation: Math.random() * Math.PI,
-						rotSpeed: 6,
+						life: 0.7,
+						maxLife: 0.7,
+						color: BRAND_COLORS[(bouncer.colorIdx + i) % 4],
+						size: meimeiActive && i % 3 === 0 ? 22 : 6 + Math.random() * 3,
+						rotation: (Math.random() - 0.5) * 0.8,
+						rotSpeed: (Math.random() - 0.5) * 5,
 						is2D: true,
-						gravity: 80
+						gravity: 85,
+						spriteIdx: meimeiActive && i % 3 === 0 ? bouncer.spriteIdx : undefined
 					});
 				}
 			}
@@ -834,11 +1124,9 @@
 	}
 
 	function updateWorld(dt: number) {
-		// Camera Z locked to wall-clock time so beat cubes hit exact second marks
 		const elapsedSec = (Date.now() - startTime) / 1000;
 		cameraPosition.z = elapsedSec * BASE_CAMERA_SPEED;
 
-		// Smooth camera XY parallax + gentle figure-8 float
 		const idleX = Math.sin(elapsedSec * 0.45) * 1.4;
 		const idleY = Math.cos(elapsedSec * 0.32) * 1.0;
 		cameraPosition.x += (camTargetXY.x + idleX - cameraPosition.x) * Math.min(1, dt * 4);
@@ -849,7 +1137,6 @@
 			y: (cameraPosition.y - idleY) * 2.2
 		};
 
-		// Decay beat pulse & screen shake
 		beatPulse = Math.max(0, beatPulse - dt * 3.4);
 		if (shakeIntensity > 0.05) {
 			shakeOffset = {
@@ -862,7 +1149,6 @@
 			shakeOffset = { x: 0, y: 0 };
 		}
 
-		// Warp speed multiplier for ambient portals & spawn rate
 		speedMultiplier = isFinalTen
 			? 2.8
 			: isFinalMinute
@@ -871,14 +1157,12 @@
 					? 1.25
 					: 1.0;
 
-		// Spawn ambient 3D cubes
 		const spawnChance =
 			intensityMode === 'chill' ? 0.18 : isFinalTen ? 0.65 : isFinalMinute ? 0.45 : 0.34;
 		if (Math.random() < spawnChance) {
 			addRandomCube();
 		}
 
-		// Update receding 3D portal frames
 		for (const frame of portalFrames) {
 			frame.rotation += dt * 0.08 * (frame.colorIdx % 2 === 0 ? 1 : -1);
 			if (frame.z <= cameraPosition.z + 2) {
@@ -889,16 +1173,15 @@
 			}
 		}
 
-		// Spawn & update 3D cubes
 		spawnBeatCubes();
 
 		const nextCubes: FallingCube[] = [];
 		for (const cube of fallingCubes) {
-			cube.orientation += cube.angularSpeed * dt * (cube.shape === 'beat' ? 1 : speedMultiplier * 0.75);
+			cube.orientation +=
+				cube.angularSpeed * dt * (cube.shape === 'beat' ? 1 : speedMultiplier * 0.75);
 			if (cube.shape !== 'beat') {
 				cube.position.x += cube.drift.x * dt;
 				cube.position.y += cube.drift.y * dt;
-				// Pull ambient cubes slightly faster during overdrive
 				if (speedMultiplier > 1.05) {
 					cube.position.z -= BASE_CAMERA_SPEED * (speedMultiplier - 1) * dt;
 				}
@@ -906,7 +1189,7 @@
 
 			if (cube.shape === 'beat') {
 				if (cube.position.z <= cameraPosition.z + EXPLOSION_OFFSET) {
-					createBeatExplosion(cube.position, cube.color, cube.cluster);
+					createBeatExplosion(cube.position, cube.color, cube.spriteIdx, cube.cluster);
 					continue;
 				}
 			} else if (cube.position.z <= cameraPosition.z + 0.8) {
@@ -916,7 +1199,6 @@
 		}
 		fallingCubes = nextCubes;
 
-		// Update 3D & 2D particles
 		const nextParticles: Particle[] = [];
 		for (const p of particles) {
 			p.position.x += p.velocity.x * dt;
@@ -924,15 +1206,14 @@
 			p.position.z += p.velocity.z * dt;
 			if (p.is2D && p.gravity) {
 				p.velocity.y += p.gravity * dt;
-				p.velocity.x *= Math.pow(0.45, dt);
+				p.velocity.x *= Math.pow(0.48, dt);
 			}
 			p.rotation += p.rotSpeed * dt;
-			p.life -= dt * (p.is2D ? 1.15 : 1.45);
+			p.life -= dt * (p.spriteIdx !== undefined ? 0.92 : p.is2D ? 1.15 : 1.45);
 			if (p.life > 0) nextParticles.push(p);
 		}
 		particles = nextParticles;
 
-		// Update shockwaves
 		const nextWaves: Shockwave[] = [];
 		for (const sw of shockwaves) {
 			sw.life -= dt * 1.45;
@@ -945,7 +1226,6 @@
 		}
 		shockwaves = nextWaves;
 
-		// Update 2D firework rockets
 		const nextRockets: FireworkRocket[] = [];
 		for (const r of rockets) {
 			r.x += r.vx * dt;
@@ -963,7 +1243,7 @@
 					life: 0.45,
 					maxLife: 0.45,
 					color: BRAND_COLORS[r.colorIdx % 4],
-					size: 4.5,
+					size: 5,
 					rotation: 0,
 					rotSpeed: 4,
 					is2D: true,
@@ -971,14 +1251,13 @@
 				});
 			}
 			if (r.y <= r.targetY || r.vy >= 0) {
-				detonateFirework2D(r.x, r.y, r.colorIdx, phase === 'ended');
+				detonateFirework2D(r.x, r.y, r.colorIdx, r.spriteIdx, phase === 'ended');
 			} else {
 				nextRockets.push(r);
 			}
 		}
 		rockets = nextRockets;
 
-		// Update Střela Hyper-Comets
 		const nextComets: Comet[] = [];
 		for (const c of comets) {
 			c.x += c.vx * dt;
@@ -986,38 +1265,39 @@
 			c.life -= dt;
 			c.emitTimer -= dt;
 			if (c.emitTimer <= 0) {
-				c.emitTimer = 0.016;
+				c.emitTimer = 0.022;
 				for (let k = 0; k < 2; k++) {
 					if (particles.length >= MAX_PARTICLES) break;
+					const dropMiniMeimei = meimeiActive && k === 0 && Math.random() < 0.25;
 					particles.push({
 						position: {
-							x: c.x + (Math.random() - 0.5) * 14,
-							y: c.y + (Math.random() - 0.5) * 14,
+							x: c.x + (Math.random() - 0.5) * 16,
+							y: c.y + (Math.random() - 0.5) * 16,
 							z: 0
 						},
 						velocity: {
-							x: -c.vx * 0.12 + (Math.random() - 0.5) * 90,
-							y: -c.vy * 0.12 + (Math.random() - 0.5) * 90,
+							x: -c.vx * 0.12 + (Math.random() - 0.5) * 95,
+							y: -c.vy * 0.12 + (Math.random() - 0.5) * 95,
 							z: 0
 						},
-						life: 0.75,
-						maxLife: 0.75,
+						life: dropMiniMeimei ? 0.95 : 0.75,
+						maxLife: dropMiniMeimei ? 0.95 : 0.75,
 						color: BRAND_COLORS[(c.colorIdx + k) % 4],
-						size: 6 + Math.random() * 5,
-						rotation: Math.random() * Math.PI,
-						rotSpeed: (Math.random() - 0.5) * 10,
+						size: dropMiniMeimei ? 24 : 6 + Math.random() * 5,
+						rotation: (Math.random() - 0.5) * 0.8,
+						rotSpeed: (Math.random() - 0.5) * 7,
 						is2D: true,
-						gravity: 45
+						gravity: 45,
+						spriteIdx: dropMiniMeimei ? c.spriteIdx : undefined
 					});
 				}
 			}
-			if (c.life > 0 && c.x > -140 && c.x < width + 140 && c.y > -140 && c.y < height + 140) {
+			if (c.life > 0 && c.x > -150 && c.x < width + 150 && c.y > -150 && c.y < height + 150) {
 				nextComets.push(c);
 			}
 		}
 		comets = nextComets;
 
-		// Update Dopplerova Vlna waves
 		const nextDoppler: DopplerWave[] = [];
 		for (const dw of dopplerWaves) {
 			dw.progress += dt * 0.36;
@@ -1025,22 +1305,29 @@
 		}
 		dopplerWaves = nextDoppler;
 
-		// Periodic ambient spectacles (Comets & Doppler Waves & Ended Fireworks)
+		// Periodic ambient spectacles (Comets, Doppler Waves, and Meimei "*paws at you*" Peek-a-Boos!)
 		if (intensityMode !== 'chill') {
 			cometTimer -= dt * (intensityMode === 'party' ? 1.35 : 0.85);
 			if (cometTimer <= 0) {
-				cometTimer = isFinalMinute ? 4 + Math.random() * 4 : 9 + Math.random() * 7;
+				cometTimer = isFinalMinute ? 4 + Math.random() * 4 : 8.5 + Math.random() * 6;
 				if (brandMode !== 'vlna' || Math.random() < 0.4) spawnComet();
 			}
 
 			dopplerTimer -= dt * (intensityMode === 'party' ? 1.25 : 0.8);
 			if (dopplerTimer <= 0) {
-				dopplerTimer = isFinalMinute ? 7 + Math.random() * 5 : 14 + Math.random() * 8;
+				dopplerTimer = isFinalMinute ? 7 + Math.random() * 5 : 13 + Math.random() * 7;
 				if (brandMode !== 'strela' || Math.random() < 0.4) spawnDopplerWave();
 			}
 		}
 
-		// Continuous fireworks celebration after contest ends!
+		if (peekabooEnabled && meimeiActive) {
+			peekabooTimer -= dt * (intensityMode === 'party' ? 1.2 : 0.75);
+			if (peekabooTimer <= 0) {
+				peekabooTimer = isFinalMinute ? 8 + Math.random() * 4 : 13 + Math.random() * 7;
+				if (!peekaboo) triggerPeekaboo(false);
+			}
+		}
+
 		if (phase === 'ended') {
 			finaleFireworkTimer -= dt;
 			if (finaleFireworkTimer <= 0) {
@@ -1121,7 +1408,6 @@
 		ctx.fillStyle = bgGrad;
 		ctx.fillRect(-30, -30, width + 60, height + 60);
 
-		// Drifting brand-blue & beat-accent aura clouds
 		ctx.save();
 		ctx.globalCompositeOperation = 'lighter';
 
@@ -1133,7 +1419,7 @@
 			cy + Math.sin(t * 0.28) * height * 0.2,
 			Math.max(width, height) * 0.45
 		);
-		aura1.addColorStop(0, 'rgba(60, 0, 139, 0.26)'); // --color-blue
+		aura1.addColorStop(0, 'rgba(60, 0, 139, 0.26)');
 		aura1.addColorStop(1, 'rgba(60, 0, 139, 0)');
 		ctx.fillStyle = aura1;
 		ctx.fillRect(0, 0, width, height);
@@ -1146,12 +1432,11 @@
 			cy + Math.cos(t * 0.22) * height * 0.22,
 			Math.max(width, height) * 0.42
 		);
-		aura2.addColorStop(0, 'rgba(0, 63, 136, 0.24)'); // --color-lightblue
+		aura2.addColorStop(0, 'rgba(0, 63, 136, 0.24)');
 		aura2.addColorStop(1, 'rgba(0, 63, 136, 0)');
 		ctx.fillStyle = aura2;
 		ctx.fillRect(0, 0, width, height);
 
-		// Center beat pulse glow
 		const pulseAlpha = 0.08 + beatPulse * (isFinalTen ? 0.24 : 0.14);
 		const beatGlow = ctx.createRadialGradient(
 			cx,
@@ -1195,7 +1480,6 @@
 			ctx.stroke();
 			ctx.setLineDash([]);
 
-			// 4 corner StřelaVlna pixel blocks on each portal frame
 			const cb = Math.max(3, Math.min(18, fw * 0.025));
 			const corners = [
 				[-fw / 2 - cb / 2, -fh / 2 - cb / 2],
@@ -1212,7 +1496,7 @@
 			ctx.restore();
 		}
 
-		// 3. Dopplerova Vlna Sweeping Pixel-Wave Events
+		// 3. Dopplerova Vlna Sweeping Waves (with Surfing Meimeis!)
 		for (const dw of dopplerWaves) {
 			const cols = Math.min(44, Math.max(24, Math.floor(width / 36)));
 			const stepX = width / cols;
@@ -1232,7 +1516,6 @@
 				const envelope = Math.exp(-dist / (width * 0.28));
 				if (envelope < 0.08) continue;
 
-				// Doppler shift: higher frequency ahead of wave front, stretched behind!
 				const wavelength = rel > 0 ? 38 : 78;
 				const wy =
 					cy +
@@ -1242,16 +1525,31 @@
 				if (bSize < 2) continue;
 
 				const col = BRAND_COLORS[(dw.colorOffset + i) % 4];
-				ctx.globalAlpha = Math.min(0.75, envelope * fade * 0.72);
-				ctx.fillStyle = col;
-				ctx.beginPath();
-				ctx.roundRect(px - bSize / 2, wy - bSize / 2, bSize, bSize, bSize * 0.24);
-				ctx.fill();
+
+				if (meimeiActive && i % 5 === 0 && envelope > 0.35) {
+					ctx.save();
+					ctx.globalAlpha = Math.min(0.92, envelope * fade * 0.95);
+					ctx.translate(px, wy);
+					ctx.rotate(Math.sin(t * 6 + i) * 0.22);
+					drawMeimeiCard(
+						ctx,
+						(dw.spriteOffset + i) % MEIMEI_SPRITE_URLS.length,
+						bSize * 2.4,
+						col
+					);
+					ctx.restore();
+				} else {
+					ctx.globalAlpha = Math.min(0.75, envelope * fade * 0.72);
+					ctx.fillStyle = col;
+					ctx.beginPath();
+					ctx.roundRect(px - bSize / 2, wy - bSize / 2, bSize, bSize, bSize * 0.24);
+					ctx.fill();
+				}
 			}
 			ctx.restore();
 		}
 
-		// 4. 3D Flying Pixel-Blocks, Clumps & Beat Cubes (Sorted Back-to-Front!)
+		// 4. 3D Flying Meimei Cards, Pixel-Blocks, Paw Prints & Beat Cubes (Sorted Back-to-Front!)
 		const sortedCubes = [...fallingCubes].sort((a, b) => b.position.z - a.position.z);
 		for (const cube of sortedCubes) {
 			const dz = cube.position.z - cameraPosition.z;
@@ -1276,20 +1574,20 @@
 
 			const mainColor = BRAND_COLORS[cube.color % 4];
 
-			// 3D volumetric ghost-block motion streak behind single & beat blocks
-			if ((cube.shape === 'single' || cube.shape === 'beat') && size > 6) {
+			// 3D volumetric ghost-block motion streak behind single, meimei & beat blocks
+			if ((cube.shape === 'single' || cube.shape === 'beat' || cube.shape === 'meimei') && size > 8) {
 				const ghosts = cube.shape === 'beat' ? 4 : 3;
 				for (let g = ghosts; g >= 1; g--) {
 					const gDz = dz + g * (cube.shape === 'beat' ? 1.8 : 2.2 * speedMultiplier);
 					const gProj = FDIST / gDz;
 					const gx = cx + dx * gProj;
 					const gy = cy + dy * gProj;
-					const gSize = gProj * BASE_SIZE * cube.scale * 0.92;
+					const gSize = gProj * BASE_SIZE * cube.scale * 0.94;
 					ctx.save();
-					ctx.globalAlpha = opacity * (0.14 / g);
+					ctx.globalAlpha = opacity * (0.16 / g);
 					ctx.fillStyle = mainColor;
 					ctx.translate(gx, gy);
-					ctx.rotate(((cube.orientation - g * 8) * Math.PI) / 180);
+					ctx.rotate(((cube.orientation - g * 5) * Math.PI) / 180);
 					ctx.beginPath();
 					ctx.roundRect(-gSize / 2, -gSize / 2, gSize, gSize, Math.max(2, gSize * 0.2));
 					ctx.fill();
@@ -1303,18 +1601,41 @@
 			ctx.rotate((cube.orientation * Math.PI) / 180);
 
 			if (cube.shape === 'beat') {
-				// Hero Beat Block (or 4-color clumped core in final minute!)
 				ctx.save();
 				ctx.globalCompositeOperation = 'lighter';
-				ctx.globalAlpha = opacity * 0.35;
+				ctx.globalAlpha = opacity * 0.38;
 				ctx.fillStyle = mainColor;
-				const halo = size * 1.45;
+				const halo = size * 1.42;
 				ctx.beginPath();
 				ctx.roundRect(-halo / 2, -halo / 2, halo, halo, Math.max(4, halo * 0.24));
 				ctx.fill();
 				ctx.restore();
 
-				if (cube.cluster) {
+				if (meimeiActive) {
+					if (cube.cluster) {
+						// 4-Meimei squad cluster during Final Minute & 10s milestones!
+						const sub = size * 0.56;
+						const offs = [
+							[-sub * 0.58, -sub * 0.58],
+							[sub * 0.58, -sub * 0.58],
+							[sub * 0.58, sub * 0.58],
+							[-sub * 0.58, sub * 0.58]
+						];
+						for (let k = 0; k < 4; k++) {
+							ctx.save();
+							ctx.translate(offs[k][0], offs[k][1]);
+							drawMeimeiCard(
+								ctx,
+								(cube.spriteIdx + k) % MEIMEI_SPRITE_URLS.length,
+								sub * 0.94,
+								BRAND_COLORS[(cube.color + k) % 4]
+							);
+							ctx.restore();
+						}
+					} else {
+						drawMeimeiCard(ctx, cube.spriteIdx, size, mainColor, true);
+					}
+				} else if (cube.cluster) {
 					const sub = size * 0.52;
 					const offs = [
 						[-sub * 0.56, -sub * 0.56],
@@ -1340,14 +1661,11 @@
 					ctx.beginPath();
 					ctx.roundRect(-size / 2, -size / 2, size, size, rx);
 					ctx.fill();
-
-					// Crisp inner neon highlight
-					ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-					ctx.lineWidth = Math.max(1.5, size * 0.06);
-					ctx.beginPath();
-					ctx.roundRect(-size * 0.36, -size * 0.36, size * 0.72, size * 0.72, rx * 0.7);
-					ctx.stroke();
 				}
+			} else if (cube.shape === 'meimei') {
+				drawMeimeiCard(ctx, cube.spriteIdx, size, mainColor, false);
+			} else if (cube.shape === 'paw') {
+				drawPixelTemplate(ctx, PIXEL_TEMPLATES.paw, size * 0.28, cube.color);
 			} else if (cube.shape === 'single') {
 				const rx = Math.max(2, size * 0.2);
 				ctx.fillStyle = mainColor;
@@ -1380,7 +1698,7 @@
 			ctx.restore();
 		}
 
-		// 5. Shockwaves, Particles & Comets (Additive Neon Glow!)
+		// 5A. Additive Neon Shockwaves & Pixel Sparks
 		ctx.save();
 		ctx.globalCompositeOperation = 'lighter';
 
@@ -1403,6 +1721,7 @@
 		}
 
 		for (const p of particles) {
+			if (p.spriteIdx !== undefined || p.isPaw) continue; // Drawn crisp in normal blend pass below!
 			let px = 0;
 			let py = 0;
 			let pSize = 0;
@@ -1433,7 +1752,6 @@
 			ctx.roundRect(-s / 2, -s / 2, s, s, Math.max(1.5, s * 0.24));
 			ctx.fill();
 
-			// Bright hot center on larger sparks
 			if (s > 7) {
 				ctx.fillStyle = '#ffffff';
 				ctx.globalAlpha = alpha * 0.55;
@@ -1445,30 +1763,76 @@
 			ctx.restore();
 		}
 
-		// Render Střela Comet Heads
+		ctx.restore(); // end lighter blend
+
+		// 5B. Crisp Photo-Clear Mini Meimei Particles, Pixel Paw Prints, Comets & Rockets
+		for (const p of particles) {
+			if (p.spriteIdx === undefined && !p.isPaw) continue;
+
+			let px = 0;
+			let py = 0;
+			let pSize = 0;
+
+			if (p.is2D) {
+				px = p.position.x;
+				py = p.position.y;
+				pSize = p.size * (0.55 + 0.45 * (p.life / p.maxLife));
+			} else {
+				const dz = p.position.z - cameraPosition.z;
+				if (dz < 0.35) continue;
+				const proj = FDIST / dz;
+				px = cx + (p.position.x - cameraPosition.x) * proj;
+				py = cy + (p.position.y - cameraPosition.y) * proj;
+				pSize = Math.min(96, proj * BASE_SIZE * p.size);
+			}
+
+			if (pSize < 3 || px < -100 || px > width + 100 || py < -100 || py > height + 100) continue;
+
+			const alpha = Math.max(0, Math.min(1, (p.life / p.maxLife) * 1.15));
+			ctx.save();
+			ctx.globalAlpha = alpha;
+			ctx.translate(px, py);
+			ctx.rotate(p.rotation);
+			if (p.spriteIdx !== undefined) {
+				drawMeimeiCard(ctx, p.spriteIdx, pSize, p.color, false);
+			} else if (p.isPaw) {
+				drawPixelTemplate(ctx, PIXEL_TEMPLATES.paw, Math.max(2, pSize * 0.26), 0);
+			}
+			ctx.restore();
+		}
+
+		// Střela-Meimei Comet Heads!
 		for (const c of comets) {
 			const angle = Math.atan2(c.vy, c.vx);
 			ctx.save();
 			ctx.translate(c.x, c.y);
-			ctx.rotate(angle);
-			drawPixelTemplate(ctx, PIXEL_TEMPLATES.strela, 8.5, c.colorIdx);
+			if (meimeiActive) {
+				// Explosion Meimei flying across the sky with a slight dynamic lean!
+				ctx.rotate(Math.sin(t * 14) * 0.18 + (c.vx >= 0 ? 0.14 : -0.14));
+				drawMeimeiCard(ctx, c.spriteIdx, 66, BRAND_COLORS[c.colorIdx % 4], true);
+			} else {
+				ctx.rotate(angle);
+				drawPixelTemplate(ctx, PIXEL_TEMPLATES.strela, 8.5, c.colorIdx);
+			}
 			ctx.restore();
 		}
 
-		// Render Firework Rocket Heads
+		// Firework Rocket Heads
 		for (const r of rockets) {
 			ctx.save();
-			ctx.fillStyle = '#ffffff';
 			ctx.translate(r.x, r.y);
-			ctx.beginPath();
-			ctx.roundRect(-4, -4, 8, 8, 2);
-			ctx.fill();
+			if (meimeiActive) {
+				drawMeimeiCard(ctx, r.spriteIdx, 28, BRAND_COLORS[r.colorIdx % 4], false);
+			} else {
+				ctx.fillStyle = '#ffffff';
+				ctx.beginPath();
+				ctx.roundRect(-4, -4, 8, 8, 2);
+				ctx.fill();
+			}
 			ctx.restore();
 		}
 
-		ctx.restore(); // end lighter blend
-
-		// 6. Bouncing StřelaVlna Mystery [?] Block (DVD Corner-Bounce!)
+		// 6. DVD Corner-Bouncing Meimei Snow Leopard Block!
 		if (bouncerEnabled && bouncer.initialized) {
 			const bx = bouncer.x + bouncer.size / 2;
 			const by = bouncer.y + bouncer.size / 2;
@@ -1479,23 +1843,27 @@
 			ctx.translate(bx, by);
 			ctx.scale(bouncer.scaleX, bouncer.scaleY);
 
-			// Translucent tinted glass tile
-			ctx.fillStyle = 'rgba(12, 6, 32, 0.72)';
-			ctx.beginPath();
-			ctx.roundRect(-s / 2, -s / 2, s, s, 12);
-			ctx.fill();
+			if (meimeiActive) {
+				drawMeimeiCard(ctx, bouncer.spriteIdx, s - 8, col, true);
+			} else {
+				ctx.fillStyle = 'rgba(12, 6, 32, 0.72)';
+				ctx.beginPath();
+				ctx.roundRect(-s / 2, -s / 2, s, s, 12);
+				ctx.fill();
 
-			// Signature StřelaVlna dashed border
-			ctx.strokeStyle = col;
-			ctx.lineWidth = 3;
-			ctx.setLineDash([8, 6]);
-			ctx.beginPath();
-			ctx.roundRect(-s / 2, -s / 2, s, s, 12);
-			ctx.stroke();
-			ctx.setLineDash([]);
+				ctx.strokeStyle = col;
+				ctx.lineWidth = 3;
+				ctx.setLineDash([8, 6]);
+				ctx.beginPath();
+				ctx.roundRect(-s / 2, -s / 2, s, s, 12);
+				ctx.stroke();
+				ctx.setLineDash([]);
 
-			// 4 mini corner blocks
-			const mc = 7;
+				drawPixelTemplate(ctx, PIXEL_TEMPLATES.question, 6.8, bouncer.colorIdx);
+			}
+
+			// Signature StřelaVlna 4 mini corner blocks
+			const mc = 8;
 			const offs = [
 				[-s / 2 - 2, -s / 2 - 2],
 				[s / 2 - mc + 2, -s / 2 - 2],
@@ -1505,17 +1873,14 @@
 			for (let i = 0; i < 4; i++) {
 				ctx.fillStyle = BRAND_COLORS[(bouncer.colorIdx + i) % 4];
 				ctx.beginPath();
-				ctx.roundRect(offs[i][0], offs[i][1], mc, mc, 2);
+				ctx.roundRect(offs[i][0], offs[i][1], mc, mc, 2.5);
 				ctx.fill();
 			}
-
-			// Pixel question mark inside
-			drawPixelTemplate(ctx, PIXEL_TEMPLATES.question, 6.2, bouncer.colorIdx);
 
 			ctx.restore();
 		}
 
-		// 7. Final 10s Edge Vignette Pulse
+		// 7. Final 60s / 10s Edge Vignette Pulse
 		if (isFinalMinute) {
 			const vigAlpha = isFinalTen ? 0.22 * beatPulse : 0.09 * beatPulse;
 			if (vigAlpha > 0.01) {
@@ -1552,11 +1917,11 @@
 		const ny = (e.clientY / height - 0.5) * 2;
 		camTargetXY = { x: nx * 5.5, y: ny * 3.8 };
 
-		// Spawn subtle sparkling pixel wake on brisk cursor movement
 		if (lastMousePos && mouseTrailCooldown <= 0 && particles.length < MAX_PARTICLES) {
 			const dist = Math.hypot(e.clientX - lastMousePos.x, e.clientY - lastMousePos.y);
-			if (dist > 14) {
-				mouseTrailCooldown = 0.022;
+			if (dist > 16) {
+				mouseTrailCooldown = 0.032;
+				const dropTinyPaw = meimeiActive && Math.random() < 0.35;
 				particles.push({
 					position: { x: e.clientX, y: e.clientY, z: 0 },
 					velocity: {
@@ -1567,11 +1932,12 @@
 					life: 0.55,
 					maxLife: 0.55,
 					color: BRAND_COLORS[Math.floor(Math.random() * 4)],
-					size: 5 + Math.random() * 3.5,
-					rotation: Math.random() * Math.PI,
-					rotSpeed: 6,
+					size: dropTinyPaw ? 11 : 5 + Math.random() * 3.5,
+					rotation: (Math.random() - 0.5) * 0.8,
+					rotSpeed: 4,
 					is2D: true,
-					gravity: 40
+					gravity: 40,
+					isPaw: dropTinyPaw
 				});
 			}
 		}
@@ -1579,7 +1945,6 @@
 	}
 
 	function handleBackgroundClick(e: MouseEvent) {
-		// Clicking empty space launches an interactive firework right to the cursor!
 		launchFirework(e.clientX, e.clientY);
 	}
 
@@ -1594,7 +1959,10 @@
 
 	function handleKeyDown(e: KeyboardEvent) {
 		const target = e.target as HTMLElement | null;
-		if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+		if (
+			target &&
+			(target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')
+		) {
 			if (e.key === 'Escape') showSettings = false;
 			return;
 		}
@@ -1609,6 +1977,8 @@
 				width * (0.2 + Math.random() * 0.6),
 				height * (0.18 + Math.random() * 0.42)
 			);
+		} else if (e.key === 'p' || e.key === 'P') {
+			triggerPeekaboo(false);
 		} else if (e.key === 'c' || e.key === 'C') {
 			spawnComet();
 		} else if (e.key === 'w' || e.key === 'W') {
@@ -1622,7 +1992,6 @@
 		}
 	}
 
-	// Quick Preset Helpers for Organizers
 	function applyQuickDemo(seconds: number) {
 		const now = new Date();
 		startDateVal = formatDateForInput(new Date(now.getTime() - 60 * 1000));
@@ -1662,10 +2031,17 @@
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="top-controls" onclick={(e) => e.stopPropagation()}>
 		{#if cornerHits > 0 && bouncerEnabled}
-			<div class="corner-counter" title="Počet zásahů rohu skákací kostkou">
-				🎯 {cornerHits}
+			<div class="corner-counter" title="Počet zásahů rohu skákací Meimei">
+				🐾🎯 {cornerHits}
 			</div>
 		{/if}
+		<button
+			class="icon-btn"
+			onclick={() => triggerPeekaboo(false)}
+			title="Meimei *paws at you*! (P)"
+		>
+			🐾
+		</button>
 		<button
 			class="icon-btn"
 			class:active={soundEnabled}
@@ -1686,6 +2062,41 @@
 			⚙
 		</button>
 	</div>
+
+	<!-- Animated Viral Meimei "*paws at you*" Glass-Tap Peek-a-Boo! -->
+	{#if peekaboo && meimeiActive}
+		{#key peekaboo.key}
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<div
+				class="meimei-peekaboo edge-{peekaboo.edge}"
+				style="--peek-color: {peekaboo.color};"
+				onclick={(e) => {
+					e.stopPropagation();
+					const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+					detonateFirework2D(
+						rect.left + rect.width / 2,
+						rect.top + rect.height / 2,
+						Math.floor(Math.random() * 4),
+						EXPLOSION_MEIMEI_IDX,
+						true
+					);
+					peekaboo = null;
+				}}
+				title="Klikni na Meimei pro ohňostroj!"
+			>
+				<div class="peek-card">
+					<span class="peek-corner pc1"></span>
+					<span class="peek-corner pc2"></span>
+					<span class="peek-corner pc3"></span>
+					<span class="peek-corner pc4"></span>
+					<img src={peekaboo.animUrl} alt="Meimei snow leopard paws at you" />
+				</div>
+				<div class="peek-bubble">
+					{peekaboo.caption}
+				</div>
+			</div>
+		{/key}
+	{/if}
 
 	<!-- Giant Expanding Ghost Number during Final 10 Seconds -->
 	{#if ghostNumber}
@@ -1712,7 +2123,6 @@
 		{#if brandMode !== 'minimal'}
 			<div class="brand-header">
 				{#if brandMode === 'strela' || brandMode === 'both'}
-					<!-- Filled Pražská střela emblem from StřelaVlna logo -->
 					<svg class="brand-emblem strela-emblem" viewBox="0 0 199 55" fill="none">
 						<path
 							d="M68.7455 0H39.8C37.8017 0 36.1818 1.6416 36.1818 3.6667V14.6667C36.1818 16.6917 37.8017 18.3333 39.8 18.3333H68.7455C70.7437 18.3333 72.3636 16.6917 72.3636 14.6667V3.6667C72.3636 1.6416 70.7437 0 68.7455 0Z"
@@ -1732,7 +2142,6 @@
 				<span class="brand-name">{headerTitle}</span>
 
 				{#if brandMode === 'vlna' || brandMode === 'both'}
-					<!-- Filled Dopplerova vlna pixel-wave emblem from StřelaVlna logo -->
 					<svg class="brand-emblem vlna-emblem" viewBox="558 0 244 112" fill="none">
 						<path
 							d="M642.286 0C644.737 0 646.727 2.01014 646.727 4.48437V17.9156C646.727 20.0844 648.253 21.8989 650.28 22.3125L651.168 22.4H664.468C666.918 22.4 668.909 24.4102 668.909 26.8845V40.3155C668.909 42.7898 670.9 44.8 673.35 44.8H686.65C689.1 44.8 691.091 46.8102 691.091 49.2845V62.7155C691.091 64.8843 692.617 66.6989 694.644 67.1124L695.532 67.2H708.832C711.282 67.2 713.273 69.2102 713.273 71.6845V85.1155C713.273 87.2843 714.798 89.0989 716.825 89.5124L717.714 89.6H753.196C755.646 89.6 757.636 87.5898 757.636 85.1155V71.6845C757.636 69.2102 759.627 67.2 762.077 67.2H775.377C777.828 67.2 779.818 65.1898 779.818 62.7155V49.2845C779.818 46.8102 781.808 44.8 784.259 44.8H797.559C800.01 44.8 802 46.8102 802 49.2845V62.7155C802 65.1898 800.01 67.2 797.559 67.2H784.259C781.808 67.2 779.818 69.2102 779.818 71.6845V85.1155C779.818 87.5898 777.828 89.6 775.377 89.6H762.077C759.627 89.6 757.636 91.6102 757.636 94.0845V107.516C757.636 109.99 755.646 112 753.196 112H717.714C717.411 112 717.111 111.971 716.825 111.912C714.798 111.499 713.273 109.684 713.273 107.516V94.0845C713.273 91.6102 711.282 89.6 708.832 89.6H695.532C693.082 89.6 691.091 87.5898 691.091 85.1155V71.6845C691.091 69.2102 689.1 67.2 686.65 67.2H673.35C670.9 67.2 668.909 65.1898 668.909 62.7155V49.2845C668.909 46.8102 666.918 44.8 664.468 44.8H651.168C648.718 44.8 646.727 42.7898 646.727 40.3155V26.8845C646.727 24.4102 644.737 22.4 642.286 22.4H606.804C604.354 22.4 602.364 24.4102 602.364 26.8845V40.3155C602.364 42.7898 600.373 44.8 597.923 44.8H584.623C582.172 44.8 580.182 46.8102 580.182 49.2845V62.7155C580.182 65.1898 578.191 67.2 575.741 67.2H562.441C559.991 67.2 558 65.1898 558 62.7155V49.2845C558 46.8102 559.991 44.8 562.441 44.8H575.741C578.191 44.8 580.182 42.7898 580.182 40.3155V26.8845C580.182 24.4102 582.172 22.4 584.623 22.4H597.923C600.373 22.4 602.364 20.3899 602.364 17.9156V4.48437C602.364 2.01014 604.354 0 606.804 0H642.286Z"
@@ -1743,7 +2152,7 @@
 			</div>
 		{/if}
 
-		<!-- Phase Pill Badge with Orbiting Corner Blocks -->
+		<!-- Phase Pill Badge with Mini Meimei Avatar & Brand Blocks -->
 		<div
 			class="phase-pill"
 			class:urgent={isFinalMinute}
@@ -1752,12 +2161,19 @@
 		>
 			<span class="mini-block b-purple"></span>
 			<span class="mini-block b-pink"></span>
+			{#if meimeiActive}
+				<img
+					class="pill-meimei"
+					src={isFinalTen || phase === 'ended' ? meimeiExplosionAnimUrl : meimeiClassicUrl}
+					alt="Meimei"
+				/>
+			{/if}
 			<span class="phase-text">{phaseSubtitle}</span>
 			<span class="mini-block b-orange"></span>
 			<span class="mini-block b-yellow"></span>
 		</div>
 
-		<!-- Main Countdown Card (Click to toggle settings, preserving original workflow!) -->
+		<!-- Main Countdown Card -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			class="clock-frame"
@@ -1770,7 +2186,6 @@
 			}}
 			title="Kliknutím otevřete nastavení času"
 		>
-			<!-- Signature StřelaVlna 4 animated corner pixel blocks -->
 			<span class="corner-cube c1"></span>
 			<span class="corner-cube c2"></span>
 			<span class="corner-cube c3"></span>
@@ -1833,7 +2248,7 @@
 			</div>
 		</div>
 
-		<!-- Segmented StřelaVlna Pixel-Block Progress Bar -->
+		<!-- Segmented StřelaVlna Pixel-Block Progress Bar (with Meimei leading runner!) -->
 		{#if showProgressBar}
 			<div class="pixel-progress" aria-hidden="true">
 				{#each Array(PROGRESS_SEGMENTS) as _, i}
@@ -1845,7 +2260,11 @@
 						class:filled={isFilled}
 						class:leading={isLeading}
 						style="--seg-color: {segColor};"
-					></span>
+					>
+						{#if isLeading && meimeiActive}
+							<img class="prog-meimei" src={meimeiClassicUrl} alt="" />
+						{/if}
+					</span>
 				{/each}
 			</div>
 		{/if}
@@ -1855,7 +2274,7 @@
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="settings-panel" onclick={(e) => e.stopPropagation()}>
 				<div class="settings-header">
-					<h4>Nastavení odpočtu & efektů</h4>
+					<h4>Nastavení odpočtu & Meimei efektů 🐆🐾</h4>
 					<button class="close-btn" onclick={() => (showSettings = false)}>✕</button>
 				</div>
 
@@ -1879,6 +2298,14 @@
 
 				<div class="settings-grid">
 					<label>
+						Režim leoparda Meimei:
+						<select bind:value={meimeiMode}>
+							<option value="max">MAX MEIMEI 🐆🔥 (všude!)</option>
+							<option value="mix">Mix Meimei + StřelaVlna kostky</option>
+							<option value="off">Vypnuto (jen StřelaVlna kostky)</option>
+						</select>
+					</label>
+					<label>
 						Soutěž / Hlavička:
 						<select bind:value={brandMode}>
 							<option value="both">Pražská střela + Dopplerova vlna</option>
@@ -1895,11 +2322,14 @@
 							<option value="chill">Klidnější ✨</option>
 						</select>
 					</label>
+				</div>
+
+				<div class="settings-grid">
 					<label>
 						Vlastní podnadpis (volitelné):
 						<input
 							type="text"
-							placeholder="např. Připravte si tužky!"
+							placeholder="např. *paws at you* připravte si tužky!"
 							bind:value={customLabel}
 						/>
 					</label>
@@ -1908,7 +2338,11 @@
 				<div class="toggles-row">
 					<label class="checkbox-pill">
 						<input type="checkbox" bind:checked={bouncerEnabled} />
-						<span>Skákací [?] kostka (B)</span>
+						<span>Skákací DVD Meimei (B)</span>
+					</label>
+					<label class="checkbox-pill">
+						<input type="checkbox" bind:checked={peekabooEnabled} />
+						<span>Meimei *paws at you* vykukování</span>
 					</label>
 					<label class="checkbox-pill">
 						<input type="checkbox" bind:checked={showProgressBar} />
@@ -1931,7 +2365,10 @@
 						<button onclick={resetOneHour}>Reset 1h</button>
 					</div>
 					<div class="action-group">
-						<span class="group-label">Spustit efekt:</span>
+						<span class="group-label">Spustit Meimei efekt:</span>
+						<button class="fx-btn" onclick={() => triggerPeekaboo(false)}>
+							🐾 Paws at you! (P)
+						</button>
 						<button
 							class="fx-btn"
 							onclick={() =>
@@ -1940,10 +2377,10 @@
 									height * (0.2 + Math.random() * 0.35)
 								)}
 						>
-							🎆 Ohňostroj (Space)
+							🎆 Meimei ohňostroj (Space)
 						</button>
-						<button class="fx-btn" onclick={spawnComet}>☄️ Střela (C)</button>
-						<button class="fx-btn" onclick={spawnDopplerWave}>🌊 Vlna (W)</button>
+						<button class="fx-btn" onclick={spawnComet}>☄️ Kometa Meimei (C)</button>
+						<button class="fx-btn" onclick={spawnDopplerWave}>🌊 Vlna Meimei (W)</button>
 						<button class="fx-btn" onclick={forceCornerHitDemo}>🎯 Roh!</button>
 					</div>
 				</div>
@@ -2033,7 +2470,7 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		opacity: 0.16;
+		opacity: 0.18;
 		transition: opacity 0.25s ease;
 
 		&:hover,
@@ -2078,6 +2515,170 @@
 		}
 	}
 
+	/* Animated Viral Meimei "*paws at you*" Peek-a-Boo Overlay */
+	.meimei-peekaboo {
+		position: absolute;
+		z-index: 22;
+		display: flex;
+		align-items: center;
+		gap: 14px;
+		cursor: pointer;
+
+		.peek-card {
+			position: relative;
+			width: 158px;
+			height: 158px;
+			border-radius: 22px;
+			padding: 6px;
+			background: rgba(14, 7, 36, 0.85);
+			border: 3px dashed var(--peek-color, var(--color-pink));
+			box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65),
+				0 0 28px color-mix(in srgb, var(--peek-color, #eb0072) 55%, transparent);
+			backdrop-filter: blur(8px);
+
+			img {
+				width: 100%;
+				height: 100%;
+				object-fit: cover;
+				border-radius: 15px;
+				display: block;
+			}
+
+			.peek-corner {
+				position: absolute;
+				width: 11px;
+				height: 11px;
+				border-radius: 3px;
+			}
+			.pc1 {
+				top: -7px;
+				left: -7px;
+				background: var(--color-purple);
+			}
+			.pc2 {
+				top: -7px;
+				right: -7px;
+				background: var(--color-pink);
+			}
+			.pc3 {
+				bottom: -7px;
+				right: -7px;
+				background: var(--color-orange);
+			}
+			.pc4 {
+				bottom: -7px;
+				left: -7px;
+				background: var(--color-yellow);
+			}
+		}
+
+		.peek-bubble {
+			max-width: 250px;
+			padding: 10px 16px;
+			border-radius: 12px;
+			font-family: 'Fredoka', sans-serif;
+			font-size: 16px;
+			font-weight: 600;
+			color: #ffffff;
+			background: rgba(12, 5, 32, 0.88);
+			border: 2px dashed var(--peek-color, var(--color-yellow));
+			box-shadow: 0 8px 25px rgba(0, 0, 0, 0.55);
+			backdrop-filter: blur(10px);
+		}
+
+		&.edge-bottom-left {
+			bottom: 22px;
+			left: 28px;
+			animation: peek-up 4.2s cubic-bezier(0.2, 1.2, 0.35, 1) forwards;
+		}
+
+		&.edge-bottom-right {
+			bottom: 22px;
+			right: 28px;
+			flex-direction: row-reverse;
+			animation: peek-up 4.2s cubic-bezier(0.2, 1.2, 0.35, 1) forwards;
+		}
+
+		&.edge-left {
+			left: 20px;
+			top: 44%;
+			animation: peek-left 4.2s cubic-bezier(0.2, 1.2, 0.35, 1) forwards;
+		}
+
+		&.edge-right {
+			right: 20px;
+			top: 44%;
+			flex-direction: row-reverse;
+			animation: peek-right 4.2s cubic-bezier(0.2, 1.2, 0.35, 1) forwards;
+		}
+	}
+
+	@keyframes peek-up {
+		0% {
+			opacity: 0;
+			transform: translateY(190px) scale(0.8) rotate(-6deg);
+		}
+		14% {
+			opacity: 1;
+			transform: translateY(0px) scale(1.03) rotate(2deg);
+		}
+		22% {
+			transform: translateY(4px) scale(1) rotate(0deg);
+		}
+		85% {
+			opacity: 1;
+			transform: translateY(0px) scale(1) rotate(0deg);
+		}
+		100% {
+			opacity: 0;
+			transform: translateY(190px) scale(0.85) rotate(5deg);
+		}
+	}
+
+	@keyframes peek-left {
+		0% {
+			opacity: 0;
+			transform: translateX(-220px) rotate(10deg);
+		}
+		14% {
+			opacity: 1;
+			transform: translateX(0px) rotate(-2deg);
+		}
+		22% {
+			transform: translateX(-3px) rotate(0deg);
+		}
+		85% {
+			opacity: 1;
+			transform: translateX(0px) rotate(0deg);
+		}
+		100% {
+			opacity: 0;
+			transform: translateX(-220px) rotate(-8deg);
+		}
+	}
+
+	@keyframes peek-right {
+		0% {
+			opacity: 0;
+			transform: translateX(220px) rotate(-10deg);
+		}
+		14% {
+			opacity: 1;
+			transform: translateX(0px) rotate(2deg);
+		}
+		22% {
+			transform: translateX(3px) rotate(0deg);
+		}
+		85% {
+			opacity: 1;
+			transform: translateX(0px) rotate(0deg);
+		}
+		100% {
+			opacity: 0;
+			transform: translateX(220px) rotate(8deg);
+		}
+	}
+
 	/* Giant Expanding Ghost Number (Final 10s) */
 	.ghost-number {
 		position: absolute;
@@ -2118,7 +2719,7 @@
 		font-weight: 600;
 		letter-spacing: 1px;
 		color: #ffffff;
-		background: rgba(12, 5, 32, 0.82);
+		background: rgba(12, 5, 32, 0.85);
 		border: 2.5px dashed var(--toast-color, var(--color-pink));
 		box-shadow: 0 0 28px color-mix(in srgb, var(--toast-color, #eb0072) 55%, transparent);
 		backdrop-filter: blur(10px);
@@ -2189,13 +2790,21 @@
 		display: flex;
 		align-items: center;
 		gap: 10px;
-		padding: 7px 20px;
+		padding: 6px 20px;
 		border-radius: 8px;
-		background: rgba(16, 7, 42, 0.68);
+		background: rgba(16, 7, 42, 0.72);
 		border: 2px dashed color-mix(in srgb, var(--active-accent) 75%, white 25%);
 		backdrop-filter: blur(8px);
 		box-shadow: 0 0 22px color-mix(in srgb, var(--active-accent) 30%, transparent);
 		transition: border-color 0.25s ease, box-shadow 0.25s ease;
+
+		.pill-meimei {
+			width: 28px;
+			height: 28px;
+			border-radius: 6px;
+			object-fit: cover;
+			border: 1.5px solid var(--active-accent);
+		}
 
 		.phase-text {
 			font-family: 'Fredoka', sans-serif;
@@ -2255,14 +2864,14 @@
 		border-radius: 16px;
 		background: linear-gradient(
 			135deg,
-			rgba(20, 8, 52, 0.62) 0%,
-			rgba(8, 4, 24, 0.52) 100%
+			rgba(20, 8, 52, 0.68) 0%,
+			rgba(8, 4, 24, 0.58) 100%
 		);
-		backdrop-filter: blur(10px);
+		backdrop-filter: blur(11px);
 		outline: 3.5px dashed color-mix(in srgb, var(--active-accent) 72%, transparent);
 		outline-offset: 6px;
 		box-shadow:
-			0 12px 45px rgba(0, 0, 0, 0.55),
+			0 12px 45px rgba(0, 0, 0, 0.6),
 			0 0 42px color-mix(in srgb, var(--active-accent) 26%, transparent),
 			inset 0 0 24px rgba(255, 255, 255, 0.04);
 		transform: scale(var(--beat-scale, 1));
@@ -2285,8 +2894,8 @@
 			outline-width: 5.5px;
 			background: linear-gradient(
 				135deg,
-				rgba(60, 0, 139, 0.58) 0%,
-				rgba(235, 0, 114, 0.28) 100%
+				rgba(60, 0, 139, 0.62) 0%,
+				rgba(235, 0, 114, 0.32) 100%
 			);
 		}
 
@@ -2297,7 +2906,6 @@
 		}
 	}
 
-	/* 4 Corner Pixel Blocks orbiting/stepping like ContestSimple.svelte */
 	.corner-cube {
 		position: absolute;
 		width: 15px;
@@ -2459,14 +3067,15 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		padding: 8px 14px;
+		padding: 10px 14px;
 		border-radius: 10px;
-		background: rgba(10, 4, 28, 0.55);
+		background: rgba(10, 4, 28, 0.58);
 		backdrop-filter: blur(6px);
 		border: 1px solid rgba(255, 255, 255, 0.08);
 	}
 
 	.prog-block {
+		position: relative;
 		width: 13px;
 		height: 13px;
 		border-radius: 3.5px;
@@ -2485,16 +3094,27 @@
 			transform: scale(1.3);
 			animation: lead-pulse 0.8s ease-in-out infinite alternate;
 		}
+
+		.prog-meimei {
+			position: absolute;
+			inset: -6px;
+			width: 25px;
+			height: 25px;
+			border-radius: 6px;
+			object-fit: cover;
+			border: 2px solid var(--seg-color);
+			box-shadow: 0 0 10px var(--seg-color);
+		}
 	}
 
 	@keyframes lead-pulse {
 		from {
-			transform: scale(1.15);
+			transform: scale(1.08);
 			filter: brightness(1);
 		}
 		to {
-			transform: scale(1.38);
-			filter: brightness(1.35);
+			transform: scale(1.25);
+			filter: brightness(1.25);
 		}
 	}
 
@@ -2509,17 +3129,19 @@
 
 	/* Settings Drawer */
 	.settings-panel {
-		margin-top: 8px;
-		width: min(92vw, 760px);
+		margin-top: 6px;
+		width: min(92vw, 780px);
+		max-height: 54vh;
+		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
-		gap: 14px;
-		padding: 18px 22px;
+		gap: 12px;
+		padding: 16px 20px;
 		border-radius: 12px;
-		background: rgba(14, 7, 36, 0.9);
+		background: rgba(14, 7, 36, 0.92);
 		backdrop-filter: blur(16px);
 		border: 2px dashed rgba(149, 0, 235, 0.7);
-		box-shadow: 0 16px 50px rgba(0, 0, 0, 0.75);
+		box-shadow: 0 16px 50px rgba(0, 0, 0, 0.78);
 		color: #ffffff;
 		font-family: 'Lexend', sans-serif;
 		z-index: 40;
@@ -2784,6 +3406,10 @@
 				width: 8px;
 				height: 8px;
 			}
+		}
+		.meimei-peekaboo .peek-card {
+			width: 110px;
+			height: 110px;
 		}
 	}
 </style>

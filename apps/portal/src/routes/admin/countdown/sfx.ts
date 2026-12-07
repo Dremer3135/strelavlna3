@@ -33,6 +33,13 @@ export const PIXEL_TEMPLATES = {
 		[0, 0, 1, 1, 0, 0, 0, 0],
 		[0, 1, 0, 0, 1, 0, 0, 1],
 		[1, 0, 0, 0, 0, 1, 1, 0]
+	],
+	// StřelaVlna pixel toe-beans paw print for Meimei "*paws at you*"!
+	paw: [
+		[0, 1, 0, 2, 0],
+		[3, 0, 0, 0, 4],
+		[0, 1, 2, 1, 0],
+		[1, 2, 3, 2, 1]
 	]
 } as const;
 
@@ -127,6 +134,15 @@ class CountdownAudio {
 		const base = 360 + Math.random() * 260;
 		this.tone(base, 0.16, 'sine', 0.05, 0, base * 1.8);
 		this.tone(base * 1.5, 0.2, 'triangle', 0.04, 0.05, base * 0.6);
+	}
+
+	playPawTap() {
+		if (!this.enabled) return;
+		// Cute chirpy meow + double glass-tap boop
+		this.tone(580, 0.14, 'sine', 0.05, 0, 860);
+		this.tone(860, 0.18, 'triangle', 0.045, 0.11, 520);
+		this.tone(240, 0.05, 'sine', 0.04, 0.28, 160);
+		this.tone(260, 0.05, 'sine', 0.04, 0.42, 170);
 	}
 
 	playFinaleFanfare() {
