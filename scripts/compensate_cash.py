@@ -17,6 +17,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlparse
 
 
@@ -24,16 +25,16 @@ def sql_quote(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
 
-def extract_missed_tickets(aux_db_path: str, since: str | None = None):
-    conn = sqlite3.connect(f"file:{aux_db_path}?mode=ro", uri=True)
+def extract_missed_tickets(aux_db_path: str, since: Optional[str] = None):
+    conn = sqlite3.connect("file:{}?mode=ro".format(aux_db_path), uri=True)
     cur = conn.cursor()
 
     query = """
         SELECT created, data
         FROM _logs
         WHERE (
-            json_extract(data, '$.url') LIKE '/api/gradeprob%'
-            OR json_extract(data, '$.url') LIKE '/api/sellprob%'
+            data LIKE '%/api/gradeprob%'
+            OR data LIKE '%/api/sellprob%'
         )
     """
     params = []
@@ -44,9 +45,9 @@ def extract_missed_tickets(aux_db_path: str, since: str | None = None):
 
     cur.execute(query, params)
 
-    paid_codes: set[str] = set()
+    paid_codes = set()  # type: Set[str]
     # Map code -> first failed action ("grade" | "sell")
-    failed_codes: dict[str, str] = {}
+    failed_codes = {}  # type: Dict[str, str]
     total_rows = 0
 
     for _created, raw_data in cur.fetchall():
@@ -90,7 +91,11 @@ def extract_missed_tickets(aux_db_path: str, since: str | None = None):
     return missed, len(paid_codes), total_rows
 
 
-def build_sql(missed: list[tuple[str, str]], contest_id: str | None = None, preview_only: bool = False) -> str:
+def build_sql(
+    missed: List[Tuple[str, str]],
+    contest_id: Optional[str] = None,
+    preview_only: bool = False,
+) -> str:
     if not missed:
         return "-- No missed /api/gradeprob or /api/sellprob tickets found in _logs.\n"
 
