@@ -2,6 +2,7 @@
 	import { onMount, onDestroy, untrack } from 'svelte';
 	import { BRAND_COLORS, PIXEL_TEMPLATES, STEM_SYMBOLS, sfx } from './sfx';
 	import SubwaySurfersBrainrot from './SubwaySurfersBrainrot.svelte';
+	import AsmrBrainrot from './AsmrBrainrot.svelte';
 
 	// Viral Chinese Leopard Meimei ("Snowmei" / "Snow Leopard Paws at You") sprites & animations
 	import meimeiClassicUrl from '$lib/assets/images/meimei/meimei_classic.webp';
@@ -181,6 +182,7 @@
 	let brainrotSidePref = $state<BrainrotSidePref>('alternate');
 	let brainrotOverride = $state<boolean | null>(null);
 	let brainrotAppearanceCount = $state(0);
+	let asmrEnabled = $state(true);
 	let bouncerEnabled = $state(true);
 	let peekabooEnabled = $state(true);
 	let showProgressBar = $state(true);
@@ -301,6 +303,8 @@
 				: 'left'
 			: brainrotSidePref
 	);
+
+	const asmrSide = $derived<'left' | 'right'>(brainrotSide === 'right' ? 'left' : 'right');
 
 	let prevBrainrotVisible = false;
 	$effect(() => {
@@ -437,6 +441,59 @@
 			dashed: true,
 			lineWidth: 3
 		});
+	}
+
+	function handleAsmrSatisfying(payload: {
+		clip: 'soap' | 'popit' | 'slime';
+		color: string;
+		side: 'left' | 'right';
+	}) {
+		if (width <= 0 || height <= 0) return;
+		const ox = getBrainrotEdgeX(payload.side);
+		const oy = height * 0.5;
+		const dir = payload.side === 'right' ? -1 : 1;
+
+		shockwaves.push({
+			x: ox,
+			y: oy,
+			radius: 16,
+			maxRadius: 150,
+			life: 0.9,
+			maxLife: 0.9,
+			color: payload.color,
+			roundedSquare: false,
+			dashed: false,
+			lineWidth: 2.2
+		});
+
+		for (let i = 0; i < 10; i++) {
+			if (particles.length >= MAX_PARTICLES) break;
+			particles.push({
+				position: { x: ox, y: oy + (Math.random() - 0.5) * 140, z: 0 },
+				velocity: {
+					x: dir * (75 + Math.random() * 145),
+					y: (Math.random() - 0.5) * 140 - 35,
+					z: 0
+				},
+				life: 1.05,
+				maxLife: 1.05,
+				color: i % 2 === 0 ? payload.color : '#7dd3fc',
+				size: 5 + Math.random() * 4,
+				rotation: Math.random() * Math.PI * 2,
+				rotSpeed: (Math.random() - 0.5) * 4,
+				is2D: true,
+				gravity: -25
+			});
+		}
+	}
+
+	function handleAsmrClipSwitch(payload: {
+		clip: 'soap' | 'popit' | 'slime';
+		label: string;
+		side: 'left' | 'right';
+	}) {
+		triggerToast(`🎧 ASMR: ${payload.label}`, '#38bdf8', 2000);
+		handleAsmrSatisfying({ clip: payload.clip, color: '#38bdf8', side: payload.side });
 	}
 
 	function toggleBrainrotNow() {
@@ -628,6 +685,7 @@
 			if (parsed.meimeiMode) meimeiMode = parsed.meimeiMode;
 			if (parsed.brainrotMode) brainrotMode = parsed.brainrotMode;
 			if (parsed.brainrotSidePref) brainrotSidePref = parsed.brainrotSidePref;
+			if (typeof parsed.asmrEnabled === 'boolean') asmrEnabled = parsed.asmrEnabled;
 			if (typeof parsed.bouncerEnabled === 'boolean') bouncerEnabled = parsed.bouncerEnabled;
 			if (typeof parsed.peekabooEnabled === 'boolean') peekabooEnabled = parsed.peekabooEnabled;
 			if (typeof parsed.showProgressBar === 'boolean') showProgressBar = parsed.showProgressBar;
@@ -651,6 +709,7 @@
 					meimeiMode,
 					brainrotMode,
 					brainrotSidePref,
+					asmrEnabled,
 					bouncerEnabled,
 					peekabooEnabled,
 					showProgressBar
@@ -672,6 +731,7 @@
 			meimeiMode,
 			brainrotMode,
 			brainrotSidePref,
+			asmrEnabled,
 			bouncerEnabled,
 			peekabooEnabled,
 			showProgressBar
@@ -2258,7 +2318,7 @@
 		</button>
 	</div>
 
-	<!-- Side-Docked Subway Surfers Brainrot Gameplay Overlay -->
+	<!-- Side-Docked Subway Surfers + Opposite-Side ASMR Brainrot Overlays -->
 	{#if brainrotVisible}
 		<SubwaySurfersBrainrot
 			side={brainrotSide}
@@ -2272,6 +2332,17 @@
 			onStunt={handleBrainrotStunt}
 			onDismiss={() => (brainrotOverride = false)}
 		/>
+		{#if asmrEnabled}
+			<AsmrBrainrot
+				side={asmrSide}
+				{beatPulse}
+				{isFinalMinute}
+				accentColor={BRAND_COLORS[(beatColorIdx + 2) % 4]}
+				onSatisfyingMoment={handleAsmrSatisfying}
+				onClipSwitch={handleAsmrClipSwitch}
+				onDismiss={() => (asmrEnabled = false)}
+			/>
+		{/if}
 	{/if}
 
 	<!-- Animated Viral Meimei "*paws at you*" Glass-Tap Peek-a-Boo! -->
@@ -2568,6 +2639,10 @@
 				</div>
 
 				<div class="toggles-row">
+					<label class="checkbox-pill">
+						<input type="checkbox" bind:checked={asmrEnabled} />
+						<span>🎧 ASMR video (druhá strana)</span>
+					</label>
 					<label class="checkbox-pill">
 						<input type="checkbox" bind:checked={bouncerEnabled} />
 						<span>Skákací DVD Meimei (B)</span>

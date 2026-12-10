@@ -169,6 +169,42 @@ class CountdownAudio {
 		this.tone(640, 0.14, 'triangle', 0.04, 0.06, 1280);
 	}
 
+	playAsmrPop(step = 0) {
+		if (!this.enabled) return;
+		// Soft rounded silicone pop-it / bubble pop
+		const base = 340 + (step % 8) * 42;
+		this.tone(base, 0.055, 'sine', 0.035, 0, base * 1.9);
+	}
+
+	playAsmrCrunch() {
+		const ctx = this.ensureContext();
+		if (!ctx) return;
+		// Short bandpass-filtered white noise burst for crisp soap / kinetic sand slicing
+		const dur = 0.085;
+		const sampleCount = Math.floor(ctx.sampleRate * dur);
+		const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+		const data = buffer.getChannelData(0);
+		for (let i = 0; i < sampleCount; i++) {
+			const env = 1 - i / sampleCount;
+			data[i] = (Math.random() * 2 - 1) * env * env;
+		}
+		const src = ctx.createBufferSource();
+		src.buffer = buffer;
+
+		const filter = ctx.createBiquadFilter();
+		filter.type = 'bandpass';
+		filter.frequency.value = 1800 + Math.random() * 1400;
+		filter.Q.value = 1.6;
+
+		const gain = ctx.createGain();
+		gain.gain.value = 0.05;
+
+		src.connect(filter);
+		filter.connect(gain);
+		gain.connect(ctx.destination);
+		src.start();
+	}
+
 	playFinaleFanfare() {
 		if (!this.enabled) return;
 		const melody = [
