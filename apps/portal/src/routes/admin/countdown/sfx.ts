@@ -145,6 +145,30 @@ class CountdownAudio {
 		this.tone(260, 0.05, 'sine', 0.04, 0.42, 170);
 	}
 
+	playCoin(combo = 0) {
+		if (!this.enabled) return;
+		// Crisp Subway Surfers-style coin pickup ping with rising combo pitch
+		const pitch = 920 + Math.min(combo, 12) * 38;
+		this.tone(pitch, 0.06, 'sine', 0.032, 0);
+		this.tone(pitch * 1.33, 0.09, 'triangle', 0.036, 0.035);
+	}
+
+	playBrainrotEnter() {
+		if (!this.enabled) return;
+		// Energetic subway-whistle + arcade power-up arpeggio
+		this.tone(440, 0.08, 'square', 0.045, 0);
+		this.tone(554.37, 0.08, 'square', 0.045, 0.06);
+		this.tone(659.25, 0.09, 'square', 0.05, 0.12);
+		this.tone(880, 0.18, 'triangle', 0.06, 0.18, 1174.66);
+	}
+
+	playSurfBoost() {
+		if (!this.enabled) return;
+		// Hoverboard / jetpack whoosh chime
+		this.tone(320, 0.16, 'sawtooth', 0.035, 0, 960);
+		this.tone(640, 0.14, 'triangle', 0.04, 0.06, 1280);
+	}
+
 	playFinaleFanfare() {
 		if (!this.enabled) return;
 		const melody = [

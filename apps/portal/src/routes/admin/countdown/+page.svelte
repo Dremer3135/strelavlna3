@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import { BRAND_COLORS, PIXEL_TEMPLATES, STEM_SYMBOLS, sfx } from './sfx';
+	import SubwaySurfersBrainrot from './SubwaySurfersBrainrot.svelte';
 
 	// Viral Chinese Leopard Meimei ("Snowmei" / "Snow Leopard Paws at You") sprites & animations
 	import meimeiClassicUrl from '$lib/assets/images/meimei/meimei_classic.webp';
@@ -49,6 +50,8 @@
 	type BrandMode = 'both' | 'strela' | 'vlna' | 'minimal';
 	type IntensityMode = 'normal' | 'party' | 'chill';
 	type MeimeiMode = 'max' | 'mix' | 'off';
+	type BrainrotMode = 'every-2m' | 'always' | 'off';
+	type BrainrotSidePref = 'alternate' | 'right' | 'left';
 	type Phase = 'before' | 'running' | 'ended';
 	type CubeShape =
 		| 'meimei'
@@ -174,6 +177,10 @@
 	let customLabel = $state('');
 	let intensityMode = $state<IntensityMode>('party');
 	let meimeiMode = $state<MeimeiMode>('max');
+	let brainrotMode = $state<BrainrotMode>('every-2m');
+	let brainrotSidePref = $state<BrainrotSidePref>('alternate');
+	let brainrotOverride = $state<boolean | null>(null);
+	let brainrotAppearanceCount = $state(0);
 	let bouncerEnabled = $state(true);
 	let peekabooEnabled = $state(true);
 	let showProgressBar = $state(true);
@@ -273,6 +280,173 @@
 
 	const isFinalMinute = $derived(phase !== 'ended' && totalSecondsLeft <= 60 && totalSecondsLeft > 0);
 	const isFinalTen = $derived(phase !== 'ended' && totalSecondsLeft <= 10 && totalSecondsLeft > 0);
+
+	// Brainrot Subway Surfers visibility (defaults to every second minute!)
+	const autoBrainrotVisible = $derived.by(() => {
+		if (brainrotMode === 'off') return false;
+		if (brainrotMode === 'always') return true;
+		if (phase === 'ended') return true;
+		const mins = Math.floor(totalSecondsLeft / 60);
+		return mins % 2 === 1;
+	});
+
+	const brainrotVisible = $derived(
+		brainrotOverride !== null ? brainrotOverride : autoBrainrotVisible
+	);
+
+	const brainrotSide = $derived<'left' | 'right'>(
+		brainrotSidePref === 'alternate'
+			? brainrotAppearanceCount % 2 === 0
+				? 'right'
+				: 'left'
+			: brainrotSidePref
+	);
+
+	let prevBrainrotVisible = false;
+	$effect(() => {
+		const isVis = brainrotVisible;
+		if (isVis && !prevBrainrotVisible) {
+			untrack(() => {
+				brainrotAppearanceCount += 1;
+				if (width > 0 && height > 0) {
+					triggerBrainrotEntrance(brainrotSide);
+				}
+			});
+		}
+		prevBrainrotVisible = isVis;
+	});
+
+	function getBrainrotEdgeX(side: 'left' | 'right'): number {
+		return side === 'right' ? Math.max(80, width - 130) : Math.min(width - 80, 130);
+	}
+
+	function triggerBrainrotEntrance(side: 'left' | 'right') {
+		sfx.playBrainrotEnter();
+		triggerToast('🚇 BRAINROT MODE: SUBWAY SURFERS!', BRAND_COLORS[3], 2600);
+		shakeIntensity = Math.max(shakeIntensity, 4.5);
+
+		const ox = getBrainrotEdgeX(side);
+		const oy = height * 0.5;
+		const dir = side === 'right' ? -1 : 1;
+
+		shockwaves.push({
+			x: ox,
+			y: oy,
+			radius: 20,
+			maxRadius: 240,
+			life: 0.95,
+			maxLife: 0.95,
+			color: BRAND_COLORS[3],
+			roundedSquare: true,
+			dashed: true,
+			lineWidth: 3.5
+		});
+
+		for (let i = 0; i < 20; i++) {
+			if (particles.length >= MAX_PARTICLES) break;
+			const spreadY = (Math.random() - 0.5) * 320;
+			const speedX = dir * (130 + Math.random() * 260);
+			particles.push({
+				position: { x: ox, y: oy + (Math.random() - 0.5) * 140, z: 0 },
+				velocity: { x: speedX, y: spreadY - 40, z: 0 },
+				life: 0.95,
+				maxLife: 0.95,
+				color: i % 3 === 0 ? '#ffd84d' : BRAND_COLORS[i % 4],
+				size: meimeiActive && i % 5 === 0 ? 30 : 7 + Math.random() * 4,
+				rotation: (Math.random() - 0.5) * 0.8,
+				rotSpeed: (Math.random() - 0.5) * 6,
+				is2D: true,
+				gravity: 120,
+				spriteIdx: meimeiActive && i % 5 === 0 ? randomSpriteIdx() : undefined
+			});
+		}
+	}
+
+	function handleBrainrotCoinMilestone(payload: { coins: number; combo: number; side: 'left' | 'right' }) {
+		if (width <= 0 || height <= 0) return;
+		const ox = getBrainrotEdgeX(payload.side);
+		const oy = height * 0.5;
+		const dir = payload.side === 'right' ? -1 : 1;
+
+		shakeIntensity = Math.max(shakeIntensity, 2.5);
+		shockwaves.push({
+			x: ox,
+			y: oy,
+			radius: 14,
+			maxRadius: 155,
+			life: 0.75,
+			maxLife: 0.75,
+			color: '#ffd84d',
+			roundedSquare: true,
+			dashed: false,
+			lineWidth: 2.8
+		});
+
+		for (let i = 0; i < 16; i++) {
+			if (particles.length >= MAX_PARTICLES) break;
+			particles.push({
+				position: { x: ox, y: oy + (Math.random() - 0.5) * 100, z: 0 },
+				velocity: {
+					x: dir * (140 + Math.random() * 240),
+					y: (Math.random() - 0.5) * 240 - 60,
+					z: 0
+				},
+				life: 0.85,
+				maxLife: 0.85,
+				color: i % 2 === 0 ? '#ffd84d' : BRAND_COLORS[i % 4],
+				size: meimeiActive && i % 6 === 0 ? 28 : 6.5 + Math.random() * 3.5,
+				rotation: Math.random() * Math.PI * 2,
+				rotSpeed: (Math.random() - 0.5) * 8,
+				is2D: true,
+				gravity: 165,
+				spriteIdx: meimeiActive && i % 6 === 0 ? randomSpriteIdx() : undefined
+			});
+		}
+	}
+
+	function handleBrainrotStunt(payload: {
+		type: 'hoverboard' | 'roof' | 'near-miss' | 'jetpack';
+		label: string;
+		side: 'left' | 'right';
+	}) {
+		if (width <= 0 || height <= 0) return;
+		const ox = getBrainrotEdgeX(payload.side);
+		const oy = height * (payload.type === 'jetpack' ? 0.3 : 0.52);
+
+		if (payload.type === 'jetpack' || payload.type === 'hoverboard') {
+			shakeIntensity = Math.max(shakeIntensity, payload.type === 'jetpack' ? 5.5 : 3.5);
+			launchFirework(
+				payload.side === 'right' ? width * 0.76 : width * 0.24,
+				height * (0.2 + Math.random() * 0.22),
+				payload.type === 'jetpack' ? 3 : 1
+			);
+			if (payload.type === 'jetpack') {
+				triggerToast('🚀 SUBWAY JETPACK BOOST!', BRAND_COLORS[1], 2200);
+			}
+		}
+
+		shockwaves.push({
+			x: ox,
+			y: oy,
+			radius: 16,
+			maxRadius: payload.type === 'jetpack' ? 230 : 140,
+			life: 0.8,
+			maxLife: 0.8,
+			color: BRAND_COLORS[payload.type === 'near-miss' ? 2 : 0],
+			roundedSquare: true,
+			dashed: true,
+			lineWidth: 3
+		});
+	}
+
+	function toggleBrainrotNow() {
+		if (brainrotMode === 'off') {
+			brainrotMode = 'every-2m';
+			brainrotOverride = true;
+		} else {
+			brainrotOverride = !brainrotVisible;
+		}
+	}
 
 	const PROGRESS_SEGMENTS = 28;
 	const filledSegments = $derived(Math.round(progressRatio * PROGRESS_SEGMENTS));
@@ -452,6 +626,8 @@
 			if (typeof parsed.customLabel === 'string') customLabel = parsed.customLabel;
 			if (parsed.intensityMode) intensityMode = parsed.intensityMode;
 			if (parsed.meimeiMode) meimeiMode = parsed.meimeiMode;
+			if (parsed.brainrotMode) brainrotMode = parsed.brainrotMode;
+			if (parsed.brainrotSidePref) brainrotSidePref = parsed.brainrotSidePref;
 			if (typeof parsed.bouncerEnabled === 'boolean') bouncerEnabled = parsed.bouncerEnabled;
 			if (typeof parsed.peekabooEnabled === 'boolean') peekabooEnabled = parsed.peekabooEnabled;
 			if (typeof parsed.showProgressBar === 'boolean') showProgressBar = parsed.showProgressBar;
@@ -473,6 +649,8 @@
 					customLabel,
 					intensityMode,
 					meimeiMode,
+					brainrotMode,
+					brainrotSidePref,
 					bouncerEnabled,
 					peekabooEnabled,
 					showProgressBar
@@ -492,6 +670,8 @@
 			customLabel,
 			intensityMode,
 			meimeiMode,
+			brainrotMode,
+			brainrotSidePref,
 			bouncerEnabled,
 			peekabooEnabled,
 			showProgressBar
@@ -624,6 +804,11 @@
 
 			if (totalSec > 0 && seconds === 0 && totalSec !== 60) {
 				spawnMinuteVortex();
+			}
+
+			// Resume automatic every-second-minute Brainrot schedule on minute boundaries
+			if (totalSec > 0 && seconds === 0 && brainrotMode === 'every-2m') {
+				brainrotOverride = null;
 			}
 
 			if (totalSec <= 10 && totalSec >= 1) {
@@ -1985,6 +2170,8 @@
 			spawnDopplerWave();
 		} else if (e.key === 'b' || e.key === 'B') {
 			bouncerEnabled = !bouncerEnabled;
+		} else if (e.key === 'g' || e.key === 'G') {
+			toggleBrainrotNow();
 		} else if (e.key === 'm' || e.key === 'M') {
 			soundEnabled = !soundEnabled;
 		} else if (e.key === 'f' || e.key === 'F') {
@@ -2037,6 +2224,14 @@
 		{/if}
 		<button
 			class="icon-btn"
+			class:active={brainrotVisible}
+			onclick={toggleBrainrotNow}
+			title="Subway Surfers Brainrot (G)"
+		>
+			🚇
+		</button>
+		<button
+			class="icon-btn"
 			onclick={() => triggerPeekaboo(false)}
 			title="Meimei *paws at you*! (P)"
 		>
@@ -2062,6 +2257,22 @@
 			⚙
 		</button>
 	</div>
+
+	<!-- Side-Docked Subway Surfers Brainrot Gameplay Overlay -->
+	{#if brainrotVisible}
+		<SubwaySurfersBrainrot
+			side={brainrotSide}
+			{beatPulse}
+			{isFinalMinute}
+			{isFinalTen}
+			{meimeiActive}
+			meimeiAvatarUrl={meimeiClassicUrl}
+			accentColor={activeBrandColor}
+			onCoinMilestone={handleBrainrotCoinMilestone}
+			onStunt={handleBrainrotStunt}
+			onDismiss={() => (brainrotOverride = false)}
+		/>
+	{/if}
 
 	<!-- Animated Viral Meimei "*paws at you*" Glass-Tap Peek-a-Boo! -->
 	{#if peekaboo && meimeiActive}
@@ -2326,6 +2537,27 @@
 
 				<div class="settings-grid">
 					<label>
+						Brainrot (Subway Surfers):
+						<select
+							bind:value={brainrotMode}
+							onchange={() => {
+								brainrotOverride = null;
+							}}
+						>
+							<option value="every-2m">Každou druhou minutu 🚇 (auto)</option>
+							<option value="always">Stále zapnuto 🧠🔥</option>
+							<option value="off">Vypnuto</option>
+						</select>
+					</label>
+					<label>
+						Strana Subway Surfers:
+						<select bind:value={brainrotSidePref}>
+							<option value="alternate">Střídat vlevo / vpravo 🔄</option>
+							<option value="right">Vpravo ➡️</option>
+							<option value="left">Vlevo ⬅️</option>
+						</select>
+					</label>
+					<label>
 						Vlastní podnadpis (volitelné):
 						<input
 							type="text"
@@ -2382,6 +2614,7 @@
 						<button class="fx-btn" onclick={spawnComet}>☄️ Kometa Meimei (C)</button>
 						<button class="fx-btn" onclick={spawnDopplerWave}>🌊 Vlna Meimei (W)</button>
 						<button class="fx-btn" onclick={forceCornerHitDemo}>🎯 Roh!</button>
+						<button class="fx-btn" onclick={toggleBrainrotNow}>🚇 Subway Surfers (G)</button>
 					</div>
 				</div>
 			</div>
