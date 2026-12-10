@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -31,6 +33,7 @@ import (
 	"github.com/pocketbase/pocketbase/mails"
 	"github.com/pocketbase/pocketbase/tools/hook"
 	"github.com/pocketbase/pocketbase/tools/mailer"
+	"github.com/pocketbase/pocketbase/tools/router"
 	"github.com/pocketbase/pocketbase/tools/security"
 
 	"github.com/gorilla/websocket"
@@ -230,6 +233,408 @@ type TeamGameData struct {
 	Bought []string
 	Solved []string
 	Sold   []string
+}
+
+type cashPurchasedItem struct {
+	ProbId   string
+	TicketId string
+	Price    int
+	Infinite bool
+}
+
+type cashLastAction struct {
+	TeamId string
+	Items  []cashPurchasedItem
+}
+
+var (
+	cashLastActionMu  sync.Mutex
+	cashLastActionMap = map[int]cashLastAction{}
+)
+
+type cashTeamInfoReq struct {
+	DeviceID  int    `json:"device_id"`
+	DeviceKey string `json:"device_key"`
+	TeamRFID  string `json:"team_rfid"`
+}
+
+type cashActionBuyReq struct {
+	DeviceID  int    `json:"device_id"`
+	DeviceKey string `json:"device_key"`
+	TeamRFID  string `json:"team_rfid"`
+	UlohyA    int    `json:"ulohy_A"`
+	UlohyB    int    `json:"ulohy_B"`
+	UlohyC    int    `json:"ulohy_C"`
+}
+
+type cashActionReturnLastReq struct {
+	DeviceID  int    `json:"device_id"`
+	DeviceKey string `json:"device_key"`
+}
+
+func verifyCashDeviceKey(app core.App, key string) bool {
+	if key == "" {
+		return false
+	}
+	rec := core.Record{}
+	err := app.RecordQuery("texts").
+		AndWhere(dbx.HashExp{"name": "cash_key"}).
+		Limit(1).
+		One(&rec)
+	if err != nil {
+		return false
+	}
+	expected := strings.TrimSpace(rec.GetString("data"))
+	if expected == "" {
+		expected = strings.TrimSpace(rec.GetString("text"))
+	}
+	return expected != "" && subtle.ConstantTimeCompare([]byte(key), []byte(expected)) == 1
+}
+
+func registerCashRoutes(r *router.Router[*core.RequestEvent]) {
+	r.GET("/api/cash/team_info_name", func(e *core.RequestEvent) error {
+		defer e.Request.Body.Close()
+		var req cashTeamInfoReq
+		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		}
+		if !verifyCashDeviceKey(e.App, req.DeviceKey) {
+			return e.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid device_key"})
+		}
+		if req.TeamRFID == "" {
+			return e.JSON(http.StatusBadRequest, map[string]string{"error": "missing team_rfid"})
+		}
+
+		team, err := e.App.FindFirstRecordByData("teams", "card", req.TeamRFID)
+		if err != nil {
+			return e.JSON(http.StatusNotFound, map[string]string{"error": "team not found"})
+		}
+
+		return e.JSON(http.StatusOK, map[string]string{
+			"team_name": team.GetString("name"),
+		})
+	})
+
+	r.GET("/api/cash/team_info_balance", func(e *core.RequestEvent) error {
+		defer e.Request.Body.Close()
+		var req cashTeamInfoReq
+		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		}
+		if !verifyCashDeviceKey(e.App, req.DeviceKey) {
+			return e.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid device_key"})
+		}
+		if req.TeamRFID == "" {
+			return e.JSON(http.StatusBadRequest, map[string]string{"error": "missing team_rfid"})
+		}
+
+		team, err := e.App.FindFirstRecordByData("teams", "card", req.TeamRFID)
+		if err != nil {
+			return e.JSON(http.StatusNotFound, map[string]string{"error": "team not found"})
+		}
+
+		gamedata := TeamGameData{}
+		if err := json.Unmarshal([]byte(team.GetString("inPersonData")), &gamedata); err != nil {
+			return e.JSON(http.StatusInternalServerError, map[string]string{"error": "invalid team game data"})
+		}
+
+		return e.JSON(http.StatusOK, map[string]int{
+			"team_balance": gamedata.Money,
+		})
+	})
+
+	r.GET("/api/cash/team_action_buy", func(e *core.RequestEvent) error {
+		defer e.Request.Body.Close()
+		var req cashActionBuyReq
+		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]bool{"success": false})
+		}
+		if !verifyCashDeviceKey(e.App, req.DeviceKey) {
+			return e.JSON(http.StatusUnauthorized, map[string]bool{"success": false})
+		}
+
+		if req.TeamRFID == "" || req.UlohyA < 0 || req.UlohyB < 0 || req.UlohyC < 0 {
+			return e.JSON(http.StatusBadRequest, map[string]bool{"success": false})
+		}
+
+		totalCount := req.UlohyA + req.UlohyB + req.UlohyC
+		if totalCount == 0 {
+			return e.JSON(http.StatusBadRequest, map[string]bool{"success": false})
+		}
+
+		diffCounts := []struct {
+			diff  string
+			count int
+		}{
+			{"A", req.UlohyA},
+			{"B", req.UlohyB},
+			{"C", req.UlohyC},
+		}
+
+		var (
+			printerProbs []PrinterProb
+			lastAction   cashLastAction
+		)
+
+		err := e.App.RunInTransaction(func(txApp core.App) error {
+			team, err := txApp.FindFirstRecordByData("teams", "card", req.TeamRFID)
+			if err != nil {
+				return err
+			}
+
+			gamedata := TeamGameData{}
+			if err := json.Unmarshal([]byte(team.GetString("inPersonData")), &gamedata); err != nil {
+				return err
+			}
+
+			contest, err := txApp.FindRecordById("contests", team.GetString("contest"))
+			if err != nil {
+				return err
+			}
+
+			config := struct {
+				Buy   map[string]int
+				Sell  map[string]int
+				Solve map[string]int
+			}{}
+			if err := json.Unmarshal([]byte(contest.GetString("config")), &config); err != nil {
+				return err
+			}
+
+			totalPrice := 0
+			for _, dc := range diffCounts {
+				if dc.count == 0 {
+					continue
+				}
+				price, ok := config.Buy[dc.diff]
+				if !ok {
+					return errors.New("invalid diff")
+				}
+				totalPrice += price * dc.count
+			}
+
+			if gamedata.Money < totalPrice {
+				return errors.New("not enough money")
+			}
+
+			type selectedProb struct {
+				prob  *core.Record
+				price int
+			}
+
+			probCache := make(map[string]*core.Record, len(gamedata.Free))
+			selected := make([]selectedProb, 0, totalCount)
+
+			for _, dc := range diffCounts {
+				if dc.count == 0 {
+					continue
+				}
+				price := config.Buy[dc.diff]
+				for range dc.count {
+					var prob *core.Record
+					for _, idx := range rand.Perm(len(gamedata.Free)) {
+						probid := gamedata.Free[idx]
+						candidate, ok := probCache[probid]
+						if !ok {
+							candidate, err = txApp.FindRecordById("probs", probid)
+							if err != nil {
+								return err
+							}
+							probCache[probid] = candidate
+						}
+						if candidate.GetString("diff") == dc.diff {
+							prob = candidate
+							break
+						}
+					}
+
+					if prob == nil {
+						return errors.New("no probs left")
+					}
+
+					if !prob.GetBool("infinite") {
+						gamedata.Free = slices.DeleteFunc(gamedata.Free, func(a string) bool { return a == prob.Id })
+					}
+					selected = append(selected, selectedProb{
+						prob:  prob,
+						price: price,
+					})
+				}
+			}
+
+			coll, err := txApp.FindCollectionByNameOrId("tickets")
+			if err != nil {
+				return err
+			}
+
+			txPrinterProbs := make([]PrinterProb, 0, len(selected))
+			txItems := make([]cashPurchasedItem, 0, len(selected))
+
+			for _, item := range selected {
+				prob := item.prob
+				text, ans := prob.GetString("text"), prob.GetString("answer")
+				if prob.GetBool("auto") {
+					text, ans, err = genProb(txApp, prob.Id)
+					if err != nil {
+						return err
+					}
+				}
+
+				tick := core.NewRecord(coll)
+				tick.Set("team", team.Id)
+				tick.Set("prob", prob.Id)
+				tick.Set("code", security.RandomString(7))
+				tick.Set("text", text)
+				tick.Set("answer", ans)
+
+				if err := txApp.Save(tick); err != nil {
+					return err
+				}
+
+				gamedata.Bought = append(gamedata.Bought, prob.Id)
+
+				txPrinterProbs = append(txPrinterProbs, PrinterProb{
+					Diff:     prob.GetString("diff"),
+					Name:     prob.GetString("name"),
+					Id:       prob.Id,
+					TeamName: team.GetString("name"),
+					Code:     tick.GetString("code"),
+				})
+				txItems = append(txItems, cashPurchasedItem{
+					ProbId:   prob.Id,
+					TicketId: tick.Id,
+					Price:    item.price,
+					Infinite: prob.GetBool("infinite"),
+				})
+			}
+
+			gamedata.Money -= totalPrice
+
+			datab, err := json.Marshal(gamedata)
+			if err != nil {
+				return err
+			}
+
+			team.Set("inPersonData", string(datab))
+			if err := txApp.Save(team); err != nil {
+				return err
+			}
+
+			printerProbs = txPrinterProbs
+			lastAction = cashLastAction{
+				TeamId: team.Id,
+				Items:  txItems,
+			}
+			return nil
+		})
+		if err != nil {
+			e.App.Logger().Error("cash team_action_buy failed", "device_id", req.DeviceID, "team_rfid", req.TeamRFID, "ulohy_A", req.UlohyA, "ulohy_B", req.UlohyB, "ulohy_C", req.UlohyC, "err", err)
+			return e.JSON(http.StatusOK, map[string]bool{"success": false})
+		}
+
+		cashLastActionMu.Lock()
+		cashLastActionMap[req.DeviceID] = lastAction
+		cashLastActionMu.Unlock()
+
+		printid := strconv.Itoa(req.DeviceID)
+		if ch, ok := printSocketChanMap[printid]; ok {
+			for _, printerProb := range printerProbs {
+				select {
+				case ch <- printerProb:
+				default:
+					e.App.Logger().Warn("printer channel full, dropping print job", "device_id", req.DeviceID, "code", printerProb.Code)
+				}
+			}
+		} else {
+			e.App.Logger().Warn("unknown printer device_id", "device_id", req.DeviceID)
+		}
+
+		return e.JSON(http.StatusOK, map[string]bool{"success": true})
+	})
+
+	r.GET("/api/cash/team_action_return_last", func(e *core.RequestEvent) error {
+		defer e.Request.Body.Close()
+		var req cashActionReturnLastReq
+		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]bool{"success": false})
+		}
+		if !verifyCashDeviceKey(e.App, req.DeviceKey) {
+			return e.JSON(http.StatusUnauthorized, map[string]bool{"success": false})
+		}
+
+		cashLastActionMu.Lock()
+		lastAction, ok := cashLastActionMap[req.DeviceID]
+		if ok {
+			delete(cashLastActionMap, req.DeviceID)
+		}
+		cashLastActionMu.Unlock()
+		if !ok || len(lastAction.Items) == 0 {
+			return e.JSON(http.StatusOK, map[string]bool{"success": false})
+		}
+
+		err := e.App.RunInTransaction(func(txApp core.App) error {
+			team, err := txApp.FindRecordById("teams", lastAction.TeamId)
+			if err != nil {
+				return err
+			}
+
+			gamedata := TeamGameData{}
+			if err := json.Unmarshal([]byte(team.GetString("inPersonData")), &gamedata); err != nil {
+				return err
+			}
+
+			for j := len(lastAction.Items) - 1; j >= 0; j-- {
+				item := lastAction.Items[j]
+				idx := -1
+				for i := len(gamedata.Bought) - 1; i >= 0; i-- {
+					if gamedata.Bought[i] == item.ProbId {
+						idx = i
+						break
+					}
+				}
+				if idx == -1 {
+					return errors.New("problem not in bought list")
+				}
+				gamedata.Bought = append(gamedata.Bought[:idx], gamedata.Bought[idx+1:]...)
+
+				if !item.Infinite && !slices.Contains(gamedata.Free, item.ProbId) {
+					gamedata.Free = append(gamedata.Free, item.ProbId)
+				}
+				gamedata.Money += item.Price
+			}
+
+			datab, err := json.Marshal(gamedata)
+			if err != nil {
+				return err
+			}
+
+			team.Set("inPersonData", string(datab))
+			if err := txApp.Save(team); err != nil {
+				return err
+			}
+
+			for _, item := range lastAction.Items {
+				if tick, err := txApp.FindRecordById("tickets", item.TicketId); err == nil {
+					if err := txApp.Delete(tick); err != nil {
+						return err
+					}
+				}
+			}
+
+			return nil
+		})
+		if err != nil {
+			cashLastActionMu.Lock()
+			if _, exists := cashLastActionMap[req.DeviceID]; !exists {
+				cashLastActionMap[req.DeviceID] = lastAction
+			}
+			cashLastActionMu.Unlock()
+			e.App.Logger().Error("cash team_action_return_last failed", "device_id", req.DeviceID, "err", err)
+			return e.JSON(http.StatusOK, map[string]bool{"success": false})
+		}
+
+		return e.JSON(http.StatusOK, map[string]bool{"success": true})
+	})
 }
 
 func reinterpretInLocation(t time.Time, loc *time.Location) time.Time {
@@ -630,70 +1035,70 @@ func main() {
 		},
 	)
 
-	app.Cron().MustAdd(
-		"corr_token_mail_onetime",
-		"* * * * */6",
-		func() {
-			corrs := []*core.Record{}
-
-			err := app.RecordQuery("correctors").All(&corrs)
-
-			if len(corrs) < 1 {
-				return
-			}
-
-			if err != nil {
-				app.Logger().Error("corr query failed", "err", err)
-				return
-			}
-
-			text := core.Record{}
-
-			err = app.RecordQuery("texts").
-				AndWhere(dbx.HashExp{"name": "corr_token_mail"}).
-				Limit(1).
-				One(&text)
-
-			if err != nil {
-				app.Logger().Error("text query failed", "err", err)
-				return
-			}
-
-			for _, corr := range corrs {
-
-				var renbuf bytes.Buffer
-				tmpl, err := template.New("corr_token_mail").Parse(text.GetString("text"))
-				if err != nil {
-					app.Logger().Error("texttempl query failed", "err", err)
-					return
-				}
-				err = tmpl.Execute(&renbuf, struct {
-					Token string
-					Name  string
-				}{corr.GetString("token"), corr.GetString("username")})
-				if err != nil {
-					app.Logger().Error("templ failed", "err", err)
-					return
-				}
-
-				msg := renbuf.String()
-
-				err = app.NewMailClient().Send(&mailer.Message{
-					From: mail.Address{
-						Address: "strela-vlna@gchd.cz",
-						Name:    "Střela Vlna",
-					},
-					To:      []mail.Address{{Address: corr.GetString("email")}},
-					Subject: text.GetString("data"),
-					HTML:    msg,
-				})
-				if err != nil {
-					app.Logger().Error("mail failed", "err", err)
-					return
-				}
-			}
-		},
-	)
+	// app.Cron().MustAdd(
+	// 	"corr_token_mail_onetime",
+	// 	"* * * * */6",
+	// 	func() {
+	// 		corrs := []*core.Record{}
+	//
+	// 		err := app.RecordQuery("correctors").All(&corrs)
+	//
+	// 		if len(corrs) < 1 {
+	// 			return
+	// 		}
+	//
+	// 		if err != nil {
+	// 			app.Logger().Error("corr query failed", "err", err)
+	// 			return
+	// 		}
+	//
+	// 		text := core.Record{}
+	//
+	// 		err = app.RecordQuery("texts").
+	// 			AndWhere(dbx.HashExp{"name": "corr_token_mail"}).
+	// 			Limit(1).
+	// 			One(&text)
+	//
+	// 		if err != nil {
+	// 			app.Logger().Error("text query failed", "err", err)
+	// 			return
+	// 		}
+	//
+	// 		for _, corr := range corrs {
+	//
+	// 			var renbuf bytes.Buffer
+	// 			tmpl, err := template.New("corr_token_mail").Parse(text.GetString("text"))
+	// 			if err != nil {
+	// 				app.Logger().Error("texttempl query failed", "err", err)
+	// 				return
+	// 			}
+	// 			err = tmpl.Execute(&renbuf, struct {
+	// 				Token string
+	// 				Name  string
+	// 			}{corr.GetString("token"), corr.GetString("username")})
+	// 			if err != nil {
+	// 				app.Logger().Error("templ failed", "err", err)
+	// 				return
+	// 			}
+	//
+	// 			msg := renbuf.String()
+	//
+	// 			err = app.NewMailClient().Send(&mailer.Message{
+	// 				From: mail.Address{
+	// 					Address: "strela-vlna@gchd.cz",
+	// 					Name:    "Střela Vlna",
+	// 				},
+	// 				To:      []mail.Address{{Address: corr.GetString("email")}},
+	// 				Subject: text.GetString("data"),
+	// 				HTML:    msg,
+	// 			})
+	// 			if err != nil {
+	// 				app.Logger().Error("mail failed", "err", err)
+	// 				return
+	// 			}
+	// 		}
+	// 	},
+	// )
 
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 
@@ -850,181 +1255,7 @@ func main() {
 			return e.String(200, "ok")
 		})
 
-		e.Router.POST("/api/cash", func(e *core.RequestEvent) error {
-			req := make(map[string]string)
-			err := json.NewDecoder(e.Request.Body).Decode(&req)
-			if err != nil {
-				return err
-			}
-			defer e.Request.Body.Close()
-			returned := false
-			switch req["typ"] {
-			case "overeni":
-				// diff := req["uloha"]
-				cardid := req["id"]
-				// printid := req["ctecka"]
-				err := e.App.RunInTransaction(func(txApp core.App) error {
-					fmt.Printf("$$$$ %#v\n", cardid)
-					team, err := txApp.FindFirstRecordByData("teams", "card", cardid)
-					if err != nil {
-						return err
-					}
-
-					gamedata := TeamGameData{}
-					err = json.Unmarshal([]byte(team.GetString("inPersonData")), &gamedata)
-					if err != nil {
-						return err
-					}
-
-					returned = true
-					return e.JSON(200, map[string]string{
-						"key":    "k",
-						"nazev":  team.GetString("name"),
-						"penize": strconv.Itoa(gamedata.Money),
-					})
-				})
-				if !returned {
-					if err != nil {
-						return e.String(200, `{"key": "n"}`)
-					}
-				}
-			case "akce":
-				diffi := req["uloha"]
-				diff := "A"
-				if diffi == "0" {
-					diff = "A"
-				}
-				if diffi == "1" {
-					diff = "B"
-				}
-				if diffi == "2" {
-					diff = "C"
-				}
-				cardid := req["id"]
-				printid := req["ctecka"]
-				fmt.Printf("T: %#v\n", req)
-				err := e.App.RunInTransaction(func(txApp core.App) error {
-
-					team, err := txApp.FindFirstRecordByData("teams", "card", cardid)
-					if err != nil {
-						return err
-					}
-
-					gamedata := TeamGameData{}
-					err = json.Unmarshal([]byte(team.GetString("inPersonData")), &gamedata)
-					if err != nil {
-						return err
-					}
-
-					contest, err := txApp.FindRecordById("contests", team.GetString("contest"))
-					if err != nil {
-						return err
-					}
-
-					sconfig := contest.GetString("config")
-					config := struct {
-						Buy   map[string]int
-						Sell  map[string]int
-						Solve map[string]int
-					}{}
-					err = json.Unmarshal([]byte(sconfig), &config)
-					if err != nil {
-						return err
-					}
-
-					fmt.Printf("h: %#v\n", config)
-
-					if gamedata.Money < config.Buy[diff] {
-						return errors.New("not enough money")
-					}
-
-					var prob *core.Record
-
-					for range len(gamedata.Free) {
-						probid := gamedata.Free[rand.Intn(len(gamedata.Free))]
-						prob, err = txApp.FindRecordById("probs", probid)
-						if err != nil {
-							return err
-						}
-						if prob.GetString("diff") == diff {
-							break
-						}
-						prob = nil
-					}
-
-					if prob == nil {
-						return errors.New("no probs left")
-					}
-
-					text, ans := prob.GetString("text"), prob.GetString("answer")
-
-					if prob.GetBool("auto") {
-						text, ans, err = genProb(txApp, prob.Id)
-						if err != nil {
-							return err
-						}
-					}
-
-					coll, err := txApp.FindCollectionByNameOrId("tickets")
-					if err != nil {
-						return err
-					}
-
-					tick := core.NewRecord(coll)
-
-					tick.Set("team", team.Id)
-					tick.Set("prob", prob.Id)
-					tick.Set("code", security.RandomString(7))
-					tick.Set("text", text)
-					tick.Set("answer", ans)
-
-					err = txApp.Save(tick)
-					if err != nil {
-						return err
-					}
-
-					if !prob.GetBool("infinite") {
-						gamedata.Free = slices.DeleteFunc(gamedata.Free, func(a string) bool { return a == prob.Id })
-					}
-					gamedata.Bought = append(gamedata.Bought, prob.Id)
-
-					gamedata.Money -= config.Buy[diff]
-
-					datab, err := json.Marshal(gamedata)
-					if err != nil {
-						return err
-					}
-
-					fmt.Printf("67: %#v\n", string(datab))
-
-					team.Set("inPersonData", string(datab))
-
-					err = txApp.Save(team)
-					if err != nil {
-						return err
-					}
-
-					printSocketChanMap[printid] <- PrinterProb{
-						Diff:     prob.GetString("diff"),
-						Name:     prob.GetString("name"),
-						Id:       prob.Id,
-						TeamName: team.GetString("name"),
-						Code:     tick.GetString("code"),
-					}
-					return nil
-				})
-				if !returned {
-					if err != nil {
-						return e.String(200, `{"key": "n"}`)
-					}
-				}
-			}
-
-			if !returned {
-				return e.String(200, `{"key": "k"}`)
-			}
-			return nil
-		})
+		registerCashRoutes(e.Router)
 
 		e.Router.GET("/api/buyprob", func(e *core.RequestEvent) error {
 			cardid := e.Request.URL.Query().Get("team")
@@ -1164,14 +1395,14 @@ func main() {
 			}
 
 			state := "invalid"
-			if slices.Contains(gamedata.Bought, tick.GetString("prob")) {
-				state = "bought"
-			}
 			if slices.Contains(gamedata.Solved, tick.GetString("prob")) {
 				state = "solved"
 			}
 			if slices.Contains(gamedata.Sold, tick.GetString("prob")) {
 				state = "sold"
+			}
+			if slices.Contains(gamedata.Bought, tick.GetString("prob")) {
+				state = "bought"
 			}
 
 			return e.JSON(200, map[string]any{
@@ -1217,12 +1448,14 @@ func main() {
 					return err
 				}
 
-				if !slices.Contains(gamedata.Bought, tick.GetString("prob")) {
+				probID := tick.GetString("prob")
+				idx := slices.Index(gamedata.Bought, probID)
+				if idx == -1 {
 					return errors.New("not bought")
 				}
 
-				gamedata.Bought = slices.DeleteFunc(gamedata.Bought, func(a string) bool { return a == tick.GetString("prob") })
-				gamedata.Solved = append(gamedata.Solved, tick.GetString("prob"))
+				gamedata.Bought = slices.Delete(gamedata.Bought, idx, idx+1)
+				gamedata.Solved = append(gamedata.Solved, probID)
 
 				prob, err := txApp.FindRecordById("probs", tick.GetString("prob"))
 				if err != nil {
@@ -1288,12 +1521,14 @@ func main() {
 					return err
 				}
 
-				if !slices.Contains(gamedata.Bought, tick.GetString("prob")) {
+				probID := tick.GetString("prob")
+				idx := slices.Index(gamedata.Bought, probID)
+				if idx == -1 {
 					return errors.New("not bought")
 				}
 
-				gamedata.Bought = slices.DeleteFunc(gamedata.Bought, func(a string) bool { return a == tick.GetString("prob") })
-				gamedata.Sold = append(gamedata.Sold, tick.GetString("prob"))
+				gamedata.Bought = slices.Delete(gamedata.Bought, idx, idx+1)
+				gamedata.Sold = append(gamedata.Sold, probID)
 
 				prob, err := txApp.FindRecordById("probs", tick.GetString("prob"))
 				if err != nil {

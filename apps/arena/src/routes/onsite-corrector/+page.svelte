@@ -22,7 +22,9 @@
             problemReady = false;
             try {
                 let response = await fetch(`https://strela-vlna.gchd.cz/api/gradeprob?id=${scannedProb?.id}`);
-
+                if (!response.ok) {
+                    throw new Error((await response.text()) || `HTTP ${response.status}`);
+                }
             } catch (error: any) {
                 alert(error);
             } finally {
@@ -32,7 +34,9 @@
             problemReady = false;
             try {
                 let response = await fetch(`https://strela-vlna.gchd.cz/api/sellprob?id=${scannedProb?.id}`);
-
+                if (!response.ok) {
+                    throw new Error((await response.text()) || `HTTP ${response.status}`);
+                }
             } catch (error: any) {
                 alert(error);
             } finally {
